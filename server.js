@@ -1,0 +1,528 @@
+require('dotenv').config();
+const express = require('express');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const multer = require('multer');
+const QRCode = require('qrcode');
+const { TelegramClient, Api } = require('telegram');
+const { StringSession } = require('telegram/sessions');
+const { computeCheck } = require('telegram/Password');
+
+process.on('unhandledRejection', (e) => console.error('[unhandledRejection]', (e && e.message) || e));
+process.on('uncaughtException', (e) => console.error('[uncaughtException]', (e && e.message) || e));
+
+const PORT = process.env.PORT || 3000;
+const API_ID = parseInt(process.env.API_ID || '0', 10);
+const API_HASH = process.env.API_HASH || '';
+const ACCESS_KEY = process.env.ACCESS_KEY || '';
+const DATA = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data'));
+const UP = path.join(DATA, 'uploads');
+fs.mkdirSync(UP, { recursive: true });
+
+/* ---------- penyimpanan JSON sederhana ---------- */
+const rd = (f, d) => { try { return JSON.parse(fs.readFileSync(path.join(DATA, f), 'utf8')); } catch { return d; } };
+const wr = (f, v) => { try { fs.writeFileSync(path.join(DATA, f), JSON.stringify(v)); } catch (e) { console.error('Gagal simpan', f, e.message); } };
+let accounts = rd('accounts.json', {});
+let templates = rd('templates.json', []);
+let history = rd('history.json', []);
+let schedules = rd('schedules.json', []);
+let lastSent = rd('lastsent.json', {});
+const uid = () => crypto.randomBytes(6).toString('hex');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const clients = {};
+const pending = {};
+const jobs = new Map();
+const dlgCache = {};
+
+/* ---------- util ---------- */
+const ERR = {
+  PHONE_NUMBER_INVALID: 'Nomor HP tidak valid (pakai format +628xxx)',
+  PHONE_CODE_INVALID: 'Kode OTP salah',
+  PHONE_CODE_EXPIRED: 'Kode OTP kedaluwarsa, minta kode baru',
+  PASSWORD_HASH_INVALID: 'Password 2 langkah salah',
+  PHONE_NUMBER_BANNED: 'Nomor ini dibanned Telegram',
+  CHAT_WRITE_FORBIDDEN: 'Akun tidak boleh mengirim pesan di sini',
+  USER_BANNED_IN_CHANNEL: 'Akun dibanned di grup ini',
+  CHAT_ADMIN_REQUIRED: 'Butuh hak admin',
+  CHANNEL_PRIVATE: 'Grup/channel privat atau akun sudah keluar',
+  PEER_FLOOD: 'Akun kena limit spam Telegram (PEER_FLOOD)',
+  CHAT_SEND_PHOTOS_FORBIDDEN: 'Grup melarang kirim foto',
+  CHAT_SEND_MEDIA_FORBIDDEN: 'Grup melarang kirim media',
+  CHAT_SEND_PLAIN_FORBIDDEN: 'Grup melarang kirim teks',
+  MESSAGE_EMPTY: 'Pesan kosong',
+  MSG_ID_INVALID: 'ID pesan sumber tidak valid',
+  YOU_BLOCKED_USER: 'Kamu memblokir user ini',
+  USER_PRIVACY_RESTRICTED: 'Privasi user membatasi pesan',
+};
+function reason(e) {
+  const m = (e && (e.errorMessage || e.message)) || String(e);
+  if (/^SLOWMODE_WAIT/.test(m)) return 'Slowmode aktif, coba lagi nanti (' + (e.seconds || '?') + ' dtk)';
+  if (/^FLOOD_WAIT/.test(m)) return 'Kena FLOOD_WAIT ' + (e.seconds || '?') + ' detik';
+  return ERR[m] || m;
+}
+const h = (fn) => (req, res) => fn(req, res).catch((e) => { console.error('[API]', req.path, e.message); res.status(400).json({ error: reason(e) }); });
+const cfg = () => { if (!API_ID || !API_HASH) throw new Error('API_ID / API_HASH belum diisi di environment server'); };
+const pub = (id) => ({ id, name: accounts[id].name, phone: accounts[id].phone, username: accounts[id].username });
+const peerOf = (s) => (/^-?\d+$/.test(String(s)) ? Number(s) : String(s).replace(/^@/, ''));
+const fixUrl = (u) => { u = String(u || '').trim(); return u && !/^(https?:|tg:|mailto:)/i.test(u) ? 'https://' + u : u; };
+
+function newClient(session) {
+  const c = new TelegramClient(new StringSession(session || ''), API_ID, API_HASH, {
+    connectionRetries: 5, deviceModel: 'BARZ Promosi Bot', appVersion: '1.0',
+  });
+  try { c.setLogLevel('error'); } catch {}
+  return c;
+}
+async function getClient(id) {
+  cfg();
+  const a = accounts[id];
+  if (!a) throw new Error('Akun tidak ditemukan');
+  let c = clients[id];
+  if (!c) { c = newClient(a.session); clients[id] = c; }
+  if (!c.connected) await c.connect();
+  if (!c._ready) c._ready = c.getDialogs({ limit: 300 }).catch(() => {});
+  await c._ready;
+  return c;
+}
+async function finish(pid) {
+  const p = pending[pid];
+  const me = await p.client.getMe();
+  const id = String(me.id);
+  if (clients[id] && clients[id] !== p.client) { try { await clients[id].disconnect(); } catch {} }
+  accounts[id] = {
+    session: p.client.session.save(),
+    name: [me.firstName, me.lastName].filter(Boolean).join(' ') || me.username || id,
+    phone: me.phone ? '+' + me.phone : '',
+    username: me.username || '',
+  };
+  clients[id] = p.client;
+  p.client._ready = null;
+  delete pending[pid];
+  wr('accounts.json', accounts);
+  return pub(id);
+}
+setInterval(() => {
+  for (const [k, p] of Object.entries(pending)) {
+    if (Date.now() - p.t > 10 * 60 * 1000) { try { p.client.disconnect(); } catch {} delete pending[k]; }
+  }
+  for (const [k, j] of jobs) if (j.status !== 'berjalan' && Date.now() - j.at > 3600e3) jobs.delete(k);
+}, 60000);
+
+/* ---------- app ---------- */
+const app = express();
+app.use(express.json({ limit: '5mb' }));
+app.get('/health', (req, res) => res.send('ok'));
+app.use('/api', (req, res, next) => {
+  if (!ACCESS_KEY) return next();
+  const k = req.get('x-key') || req.query.k;
+  if (k === ACCESS_KEY) return next();
+  res.status(401).json({ error: 'Kunci akses diperlukan' });
+});
+
+/* ---------- login ---------- */
+app.get('/api/accounts', h(async (req, res) => {
+  res.json({ configured: !!(API_ID && API_HASH), accounts: Object.keys(accounts).map(pub) });
+}));
+
+app.post('/api/auth/send-code', h(async (req, res) => {
+  cfg();
+  const phone = String(req.body.phone || '').replace(/[^\d+]/g, '');
+  if (phone.length < 8) throw new Error('Nomor HP tidak valid');
+  const client = newClient('');
+  await client.connect();
+  const r = await client.sendCode({ apiId: API_ID, apiHash: API_HASH }, phone);
+  const pid = uid();
+  pending[pid] = { client, phone, phoneCodeHash: r.phoneCodeHash, t: Date.now() };
+  res.json({ pid, viaApp: !!r.isCodeViaApp });
+}));
+
+app.post('/api/auth/verify', h(async (req, res) => {
+  const p = pending[req.body.pid];
+  if (!p) throw new Error('Sesi login habis, ulangi dari awal');
+  try {
+    const r = await p.client.invoke(new Api.auth.SignIn({
+      phoneNumber: p.phone, phoneCodeHash: p.phoneCodeHash, phoneCode: String(req.body.code || '').replace(/\D/g, ''),
+    }));
+    if (r instanceof Api.auth.AuthorizationSignUpRequired) throw new Error('Nomor ini belum terdaftar di Telegram');
+  } catch (e) {
+    if (e.errorMessage === 'SESSION_PASSWORD_NEEDED') return res.json({ need2fa: true });
+    throw e;
+  }
+  res.json({ account: await finish(req.body.pid) });
+}));
+
+app.post('/api/auth/password', h(async (req, res) => {
+  const p = pending[req.body.pid];
+  if (!p) throw new Error('Sesi login habis, ulangi dari awal');
+  const pwd = await p.client.invoke(new Api.account.GetPassword());
+  const srp = await computeCheck(pwd, String(req.body.password || ''));
+  await p.client.invoke(new Api.auth.CheckPassword({ password: srp }));
+  res.json({ account: await finish(req.body.pid) });
+}));
+
+async function qrTick(pid) {
+  const p = pending[pid];
+  try {
+    let r = await p.client.invoke(new Api.auth.ExportLoginToken({ apiId: API_ID, apiHash: API_HASH, exceptIds: [] }));
+    if (r instanceof Api.auth.LoginTokenMigrateTo) {
+      await p.client._switchDC(r.dcId);
+      r = await p.client.invoke(new Api.auth.ImportLoginToken({ token: r.token }));
+    }
+    if (r instanceof Api.auth.LoginTokenSuccess) return { status: 'ok', account: await finish(pid) };
+    if (r instanceof Api.auth.LoginToken) {
+      const url = 'tg://login?token=' + Buffer.from(r.token).toString('base64url');
+      if (p.qrUrl !== url) { p.qrUrl = url; p.qrImg = await QRCode.toDataURL(url, { margin: 1, width: 280 }); }
+      return { status: 'wait', qr: p.qrImg };
+    }
+    return { status: 'wait' };
+  } catch (e) {
+    if (e.errorMessage === 'SESSION_PASSWORD_NEEDED') return { status: '2fa' };
+    throw e;
+  }
+}
+app.post('/api/qr/start', h(async (req, res) => {
+  cfg();
+  const client = newClient('');
+  await client.connect();
+  const pid = uid();
+  pending[pid] = { client, t: Date.now() };
+  res.json({ pid, ...(await qrTick(pid)) });
+}));
+app.get('/api/qr/status', h(async (req, res) => {
+  if (!pending[req.query.pid]) throw new Error('Sesi QR habis, ulangi');
+  res.json(await qrTick(req.query.pid));
+}));
+
+app.delete('/api/accounts/:id', h(async (req, res) => {
+  const id = req.params.id;
+  if (!accounts[id]) throw new Error('Akun tidak ditemukan');
+  try { const c = await getClient(id); await c.invoke(new Api.auth.LogOut()); } catch {}
+  try { await clients[id].disconnect(); } catch {}
+  delete clients[id]; delete accounts[id]; delete dlgCache[id];
+  wr('accounts.json', accounts);
+  res.json({ ok: true });
+}));
+
+/* ---------- dialog, foto, pesan ---------- */
+app.get('/api/dialogs', h(async (req, res) => {
+  const id = req.query.acc;
+  if (!req.query.refresh && dlgCache[id] && Date.now() - dlgCache[id].t < 60000) return res.json({ dialogs: dlgCache[id].data });
+  const c = await getClient(id);
+  const ds = await c.getDialogs({ limit: 500 });
+  const data = ds.map((d) => {
+    const e = d.entity || {};
+    return {
+      id: String(d.id),
+      name: d.title || d.name || 'Tanpa nama',
+      type: d.isUser ? 'user' : d.isGroup ? 'group' : 'channel',
+      members: e.participantsCount || null,
+      username: e.username || null,
+    };
+  });
+  dlgCache[id] = { t: Date.now(), data };
+  res.json({ dialogs: data });
+}));
+
+const photoCache = new Map();
+let photoActive = 0;
+const photoQueue = [];
+function photoLimit(fn) {
+  return new Promise((resolve, reject) => {
+    const run = async () => {
+      photoActive++;
+      try { resolve(await fn()); } catch (e) { reject(e); } finally { photoActive--; const n = photoQueue.shift(); if (n) n(); }
+    };
+    photoActive < 3 ? run() : photoQueue.push(run);
+  });
+}
+app.get('/api/photo/:acc/:id', async (req, res) => {
+  const key = req.params.acc + ':' + req.params.id;
+  try {
+    if (!photoCache.has(key)) {
+      const buf = await photoLimit(async () => {
+        const c = await getClient(req.params.acc);
+        const ent = await c.getEntity(peerOf(req.params.id));
+        return c.downloadProfilePhoto(ent, { isBig: false });
+      });
+      photoCache.set(key, buf && buf.length ? buf : null);
+    }
+    const b = photoCache.get(key);
+    if (!b) return res.status(204).end();
+    res.set('Cache-Control', 'public,max-age=86400').type('image/jpeg').send(b);
+  } catch { res.status(204).end(); }
+});
+
+app.get('/api/messages', h(async (req, res) => {
+  const c = await getClient(req.query.acc);
+  const ms = await c.getMessages(peerOf(req.query.chat), { limit: 20 });
+  res.json({ messages: ms.map((m) => ({ id: m.id, text: (m.message || '').slice(0, 220), media: !!m.media, date: m.date * 1000 })) });
+}));
+
+/* ---------- upload media ---------- */
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: UP,
+    filename: (q, f, cb) => cb(null, uid() + path.extname(f.originalname).toLowerCase().replace(/[^.\w]/g, '')),
+  }),
+  limits: { fileSize: (parseInt(process.env.MAX_UPLOAD_MB, 10) || 100) * 1048576 },
+});
+app.post('/api/upload', upload.array('files', 10), (req, res) => {
+  res.json({ files: (req.files || []).map((f) => ({ id: f.filename, name: f.originalname, mime: f.mimetype, size: f.size })) });
+});
+app.get('/api/media/:f', (req, res) => {
+  const f = path.basename(req.params.f);
+  const full = path.join(UP, f);
+  if (!fs.existsSync(full)) return res.status(404).end();
+  res.sendFile(full);
+});
+
+/* ---------- pengiriman ---------- */
+function mkEntities(list) {
+  const out = [];
+  for (const e of list) {
+    const o = { offset: e.offset, length: e.length };
+    let x = null;
+    switch (e.type) {
+      case 'bold': x = new Api.MessageEntityBold(o); break;
+      case 'italic': x = new Api.MessageEntityItalic(o); break;
+      case 'underline': x = new Api.MessageEntityUnderline(o); break;
+      case 'strike': x = new Api.MessageEntityStrike(o); break;
+      case 'code': x = new Api.MessageEntityCode(o); break;
+      case 'pre': x = new Api.MessageEntityPre({ ...o, language: '' }); break;
+      case 'spoiler': x = new Api.MessageEntitySpoiler(o); break;
+      case 'quote': if (Api.MessageEntityBlockquote) x = new Api.MessageEntityBlockquote(o); break;
+      case 'link': x = new Api.MessageEntityTextUrl({ ...o, url: fixUrl(e.url) }); break;
+    }
+    if (x) out.push(x);
+  }
+  return out.sort((a, b) => a.offset - b.offset);
+}
+// User account tidak bisa mengirim inline keyboard asli, jadi tombol ditulis sebagai link teks di akhir pesan.
+function compose(p) {
+  let text = p.text || '';
+  const ents = (p.entities || []).map((e) => ({ ...e }));
+  const rows = (p.buttons || []).map((r) => r.filter((b) => b.text && b.url)).filter((r) => r.length);
+  if (rows.length) {
+    if (text) text += '\n\n';
+    rows.forEach((r, ri) => {
+      r.forEach((b, bi) => {
+        if (bi) text += '  •  ';
+        ents.push({ type: 'link', offset: text.length, length: b.text.length, url: b.url });
+        text += b.text;
+      });
+      if (ri < rows.length - 1) text += '\n';
+    });
+  }
+  return { text, entities: mkEntities(ents) };
+}
+
+async function sendOne(c, p, tid) {
+  const peer = peerOf(tid);
+  const silent = !!p.silent;
+  const key = p.account + ':' + tid;
+  let note = '';
+  if (p.deleteOld && lastSent[key] && lastSent[key].length) {
+    try { await c.deleteMessages(peer, lastSent[key], { revoke: true }); note += 'Promo lama dihapus. '; }
+    catch { note += '(gagal hapus promo lama) '; }
+    delete lastSent[key];
+  }
+  let sent;
+  if (p.mode === 'forward') {
+    sent = await c.forwardMessages(peer, { messages: [Number(p.source.msgId)], fromPeer: peerOf(p.source.chat), silent });
+  } else if (p.mode === 'copy') {
+    const [m] = await c.getMessages(peerOf(p.source.chat), { ids: [Number(p.source.msgId)] });
+    if (!m) throw new Error('Pesan sumber tidak ditemukan');
+    const pm = { parse: () => [m.message || '', m.entities || []], unparse: (x) => x };
+    const hasMedia = m.media && !(m.media instanceof Api.MessageMediaWebPage);
+    sent = hasMedia
+      ? await c.sendFile(peer, { file: m.media, caption: m.message || '', parseMode: pm, silent })
+      : await c.sendMessage(peer, { message: m.message || '', parseMode: pm, silent, linkPreview: false });
+  } else {
+    const { text, entities } = compose(p);
+    const pm = { parse: () => [text, entities], unparse: (x) => x };
+    const files = (p.media || []).map((m) => path.join(UP, path.basename(m.id))).filter((f) => fs.existsSync(f));
+    if ((p.media || []).length && !files.length) throw new Error('File media hilang di server, upload ulang');
+    if (files.length) {
+      const capOk = text.length <= 1024;
+      sent = await c.sendFile(peer, {
+        file: files.length === 1 ? files[0] : files,
+        caption: capOk ? text : '', parseMode: capOk ? pm : undefined, silent, supportsStreaming: true,
+      });
+      if (!capOk && text) {
+        const s2 = await c.sendMessage(peer, { message: text, parseMode: pm, silent, linkPreview: !!p.linkPreview });
+        sent = [].concat(sent, s2);
+      }
+    } else {
+      sent = await c.sendMessage(peer, { message: text, parseMode: pm, silent, linkPreview: !!p.linkPreview });
+    }
+  }
+  const arr = [].concat(sent).filter(Boolean);
+  const ids = arr.map((m) => m.id).filter(Boolean);
+  if (ids.length) { lastSent[key] = ids; wr('lastsent.json', lastSent); }
+  if (p.pin && ids.length) {
+    try { await c.pinMessage(peer, ids[0], { notify: !silent }); note += 'Dipin. '; }
+    catch (e) { note += '(gagal pin: ' + reason(e) + ') '; }
+  }
+  return note.trim();
+}
+async function withFlood(fn) {
+  try { return await fn(); }
+  catch (e) {
+    const m = e.errorMessage || '';
+    if (m.startsWith('FLOOD_WAIT') && e.seconds <= 90) { await sleep((e.seconds + 1) * 1000); return fn(); }
+    throw e;
+  }
+}
+async function wait(job, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end && !job.cancel) await sleep(250);
+}
+function delayOf(p) {
+  if (p.randomDelay) {
+    const a = Math.max(0, +p.delayMin || 2), b = Math.max(a, +p.delayMax || 5);
+    return (a + Math.random() * (b - a)) * 1000;
+  }
+  return (+p.delay >= 0 ? +p.delay : 3) * 1000;
+}
+const titleOf = (p) => (p.mode === 'direct' ? (p.text || '').split('\n')[0].slice(0, 60) || '(hanya media)' : p.mode === 'forward' ? 'Forward pesan' : 'Copy pesan');
+
+function startJob(p) {
+  const job = { id: uid(), status: 'berjalan', total: p.targets.length, done: 0, ok: 0, fail: 0, logs: [], cancel: false, at: Date.now() };
+  jobs.set(job.id, job);
+  const hist = { id: job.id, at: job.at, title: titleOf(p), mode: p.mode, account: p.account, total: job.total, ok: 0, fail: 0, status: 'berjalan', payload: p, logs: [] };
+  history.unshift(hist);
+  history = history.slice(0, 200);
+  wr('history.json', history);
+  runJob(job, p, hist).catch((e) => console.error('[job]', e.message));
+  return job;
+}
+async function runJob(job, p, hist) {
+  try {
+    const c = await getClient(p.account);
+    for (let i = 0; i < p.targets.length; i++) {
+      if (job.cancel) break;
+      const t = p.targets[i];
+      const name = (p.names && p.names[t]) || t;
+      try {
+        const note = await withFlood(() => sendOne(c, p, t));
+        job.ok++; job.logs.push({ name, ok: true, msg: note ? 'Terkirim. ' + note : 'Terkirim' });
+      } catch (e) {
+        job.fail++; job.logs.push({ name, ok: false, msg: reason(e) });
+      }
+      job.done++;
+      if (i < p.targets.length - 1 && !job.cancel) await wait(job, delayOf(p));
+    }
+  } catch (e) {
+    job.logs.push({ name: 'Sistem', ok: false, msg: reason(e) });
+    job.fail = job.total - job.ok; job.done = job.total;
+  }
+  job.status = job.cancel ? 'dibatalkan' : 'selesai';
+  Object.assign(hist, { ok: job.ok, fail: job.fail, status: job.status, logs: job.logs });
+  wr('history.json', history);
+}
+
+app.post('/api/send', h(async (req, res) => {
+  const p = req.body;
+  if (!accounts[p.account]) throw new Error('Pilih akun pengirim');
+  p.mode = p.mode || 'direct';
+  if (!Array.isArray(p.targets) || !p.targets.length) throw new Error('Pilih minimal 1 target');
+  if (p.mode === 'direct' && !(p.text || '').trim() && !(p.media || []).length) throw new Error('Isi teks atau tambahkan media');
+  if (p.mode !== 'direct' && !(p.source && p.source.chat && p.source.msgId)) throw new Error('Pilih pesan sumber dulu');
+  const sc = p.schedule || { type: 'now' };
+  delete p.schedule;
+  if (sc.type === 'at') {
+    const t = Date.parse(sc.at);
+    if (!t || t < Date.now() + 5000) throw new Error('Waktu jadwal harus di masa depan');
+    schedules.push({ id: uid(), payload: p, nextRun: t, repeatHours: 0, created: Date.now() });
+    wr('schedules.json', schedules);
+    return res.json({ scheduled: true });
+  }
+  if (sc.type === 'repeat') {
+    const hrs = Math.max(0.1, parseFloat(sc.hours) || 1);
+    schedules.push({ id: uid(), payload: p, nextRun: Date.now() + hrs * 3600e3, repeatHours: hrs, created: Date.now() });
+    wr('schedules.json', schedules);
+  }
+  const job = startJob(JSON.parse(JSON.stringify(p)));
+  res.json({ jobId: job.id, repeating: sc.type === 'repeat' });
+}));
+app.get('/api/jobs/:id', h(async (req, res) => {
+  const j = jobs.get(req.params.id);
+  if (!j) throw new Error('Job tidak ditemukan');
+  res.json({ id: j.id, status: j.status, total: j.total, done: j.done, ok: j.ok, fail: j.fail, logs: j.logs });
+}));
+app.post('/api/jobs/:id/cancel', h(async (req, res) => {
+  const j = jobs.get(req.params.id);
+  if (j) j.cancel = true;
+  res.json({ ok: true });
+}));
+
+setInterval(() => {
+  const now = Date.now();
+  let ch = false;
+  for (const s of [...schedules]) {
+    if (s.nextRun > now) continue;
+    try { if (accounts[s.payload.account]) startJob(JSON.parse(JSON.stringify(s.payload))); } catch (e) { console.error('[jadwal]', e.message); }
+    if (s.repeatHours) { while (s.nextRun <= now) s.nextRun += s.repeatHours * 3600e3; }
+    else schedules = schedules.filter((x) => x !== s);
+    ch = true;
+  }
+  if (ch) wr('schedules.json', schedules);
+}, 15000);
+
+/* ---------- riwayat, jadwal, template ---------- */
+app.get('/api/history', h(async (req, res) => {
+  res.json({ history: history.map(({ payload, ...r }) => ({ ...r, snippet: (payload.text || '').slice(0, 120), targets: payload.targets.length })) });
+}));
+app.post('/api/history/:id/resend', h(async (req, res) => {
+  const hh = history.find((x) => x.id === req.params.id);
+  if (!hh) throw new Error('Riwayat tidak ditemukan');
+  if (!accounts[hh.payload.account]) throw new Error('Akun pengirim sudah tidak ada');
+  const job = startJob(JSON.parse(JSON.stringify(hh.payload)));
+  res.json({ jobId: job.id });
+}));
+app.delete('/api/history/:id', h(async (req, res) => {
+  history = history.filter((x) => x.id !== req.params.id);
+  wr('history.json', history);
+  res.json({ ok: true });
+}));
+app.get('/api/schedules', h(async (req, res) => {
+  res.json({ schedules: schedules.map((s) => ({ id: s.id, nextRun: s.nextRun, repeatHours: s.repeatHours, account: s.payload.account, targets: s.payload.targets.length, snippet: titleOf(s.payload) })) });
+}));
+app.delete('/api/schedules/:id', h(async (req, res) => {
+  schedules = schedules.filter((x) => x.id !== req.params.id);
+  wr('schedules.json', schedules);
+  res.json({ ok: true });
+}));
+app.get('/api/templates', h(async (req, res) => res.json({ templates })));
+app.post('/api/templates', h(async (req, res) => {
+  const name = String(req.body.name || '').trim().slice(0, 60);
+  if (!name) throw new Error('Nama template wajib diisi');
+  const t = { id: uid(), name, data: req.body.data || {}, at: Date.now() };
+  templates.unshift(t);
+  wr('templates.json', templates);
+  res.json({ template: t });
+}));
+app.put('/api/templates/:id', h(async (req, res) => {
+  const t = templates.find((x) => x.id === req.params.id);
+  if (!t) throw new Error('Template tidak ditemukan');
+  if (req.body.name) t.name = String(req.body.name).trim().slice(0, 60);
+  if (req.body.data) t.data = req.body.data;
+  wr('templates.json', templates);
+  res.json({ template: t });
+}));
+app.delete('/api/templates/:id', h(async (req, res) => {
+  templates = templates.filter((x) => x.id !== req.params.id);
+  wr('templates.json', templates);
+  res.json({ ok: true });
+}));
+
+app.use(express.static(path.join(__dirname, 'public')));
+app.use((e, req, res, next) => res.status(400).json({ error: e.message || 'Terjadi kesalahan' }));
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log('BARZ PROMOSI BOT jalan di port ' + PORT);
+  if (!API_ID || !API_HASH) console.warn('PERINGATAN: API_ID / API_HASH belum diisi!');
+  if (!ACCESS_KEY) console.warn('PERINGATAN: ACCESS_KEY kosong, web bisa diakses siapa saja yang tahu URL.');
+});

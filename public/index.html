@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Masuk • BARZ PROMOSI BOT</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-page="login">
+<div class="wrap">
+  <div class="card glass login">
+    <div class="logo">BARZ PROMOSI BOT</div>
+    <p class="sub">Masuk dengan akun Telegram. Cukup sekali, session tersimpan di server.</p>
+    <div id="warn" class="item hide er small"></div>
+
+    <div id="saved" class="hide">
+      <div id="savedList"></div>
+      <button class="btn-p" style="width:100%;margin-top:6px" id="btnAdd">+ Tambah Akun Baru</button>
+    </div>
+
+    <div id="loginBox">
+      <div class="tabs">
+        <button id="tabPhone" class="on">Nomor HP</button>
+        <button id="tabQr">QR Code</button>
+      </div>
+
+      <div id="stPhone">
+        <div class="f"><label for="phone">Nomor HP (format internasional)</label>
+          <input id="phone" type="tel" inputmode="tel" placeholder="+628123456789" autocomplete="tel"></div>
+        <button class="btn-p" style="width:100%" id="btnSend">Kirim Kode OTP</button>
+      </div>
+
+      <div id="stCode" class="hide">
+        <p class="mut small" style="margin-bottom:10px">Kode OTP dikirim ke aplikasi Telegram atau SMS kamu.</p>
+        <div class="f"><label for="code">Kode OTP</label>
+          <input id="code" inputmode="numeric" maxlength="8" placeholder="12345" autocomplete="one-time-code"></div>
+        <button class="btn-p" style="width:100%" id="btnVerify">Masuk</button>
+        <button style="width:100%;margin-top:8px" id="btnBack1">Ganti nomor</button>
+      </div>
+
+      <div id="stPass" class="hide">
+        <p class="mut small" style="margin-bottom:10px">Akun ini memakai verifikasi 2 langkah. Masukkan password Telegram kamu.</p>
+        <div class="f"><label for="pass">Password 2 Langkah</label>
+          <input id="pass" type="password" autocomplete="current-password"></div>
+        <button class="btn-p" style="width:100%" id="btnPass">Masuk</button>
+      </div>
+
+      <div id="stQr" class="hide" style="text-align:center">
+        <div class="qrbox"><img id="qrImg" alt="QR Login" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="></div>
+        <p class="mut small">Buka Telegram di HP → Pengaturan → Perangkat → Tautkan Perangkat Desktop → scan QR ini.</p>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

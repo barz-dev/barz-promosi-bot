@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dashboard • BARZ PROMOSI BOT</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-page="dashboard">
+<header class="top glass">
+  <div class="logo">BARZ PROMOSI BOT</div>
+  <select id="accSel" aria-label="Akun aktif"></select>
+  <nav class="nav">
+    <button data-tab="send" class="on">Kirim</button>
+    <button data-tab="history">Riwayat</button>
+    <button data-tab="tpl">Template</button>
+    <button data-tab="sched">Jadwal</button>
+    <button data-tab="acc">Akun</button>
+  </nav>
+</header>
+
+<main>
+<!-- ============ KIRIM ============ -->
+<section id="tab-send" class="tab active">
+<div class="grid3">
+
+  <!-- A. TARGET -->
+  <div>
+    <div class="card">
+      <h3>Pilih Target <span class="badge">Terpilih: <b id="tCount">0</b></span></h3>
+      <input id="tSearch" placeholder="Cari grup / channel...">
+      <div class="seg" style="margin-top:10px" id="tFilter">
+        <button data-f="all" class="on">Semua</button><button data-f="group">Grup</button><button data-f="channel">Channel</button><button data-f="user">Pribadi</button>
+      </div>
+      <div class="row">
+        <button class="sm" data-sel="group">Semua Grup</button>
+        <button class="sm" data-sel="channel">Semua Channel</button>
+        <button class="sm" data-sel="all">Semua</button>
+        <button class="sm btn-d" data-sel="none">Kosongkan</button>
+      </div>
+      <div class="tlist" id="tList"></div>
+      <button class="sm" style="margin-top:8px" id="tReload">↻ Muat ulang daftar chat</button>
+    </div>
+  </div>
+
+  <!-- B-E. KONTEN -->
+  <div>
+    <div class="card">
+      <h3>Mode Kirim</h3>
+      <div class="modes">
+        <label class="mode"><input type="radio" name="mode" value="direct" checked> <b>Send Langsung</b><span class="mut small">Teks + gambar sebagai pesan baru</span></label>
+        <label class="mode"><input type="radio" name="mode" value="forward"> <b>Forward</b><span class="mut small">Ada label "Forwarded from"</span></label>
+        <label class="mode"><input type="radio" name="mode" value="copy"> <b>Send as Copy</b><span class="mut small">Salin pesan tanpa label forward</span></label>
+      </div>
+      <div id="srcBox" class="hide" style="margin-top:12px">
+        <div class="row">
+          <select id="srcChat" class="grow"></select>
+          <button id="btnLoadMsgs">Muat Pesan</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <input id="srcLink" class="grow" placeholder="atau tempel link pesan: https://t.me/channel/123">
+          <button id="btnParse">Pakai Link</button>
+        </div>
+        <div id="msgList" class="tlist" style="max-height:220px"></div>
+        <p class="small mut" id="srcInfo" style="margin-top:6px">Belum ada pesan sumber dipilih.</p>
+      </div>
+    </div>
+
+    <div id="composeWrap">
+    <div class="card">
+      <h3>Teks Promosi <span class="mut small" id="charCount"></span></h3>
+      <div class="tools" id="tools">
+        <button data-cmd="bold" title="Tebal"><b>B</b></button>
+        <button data-cmd="italic" title="Miring"><i>I</i></button>
+        <button data-cmd="underline" title="Garis bawah"><u>U</u></button>
+        <button data-cmd="strike" title="Coret"><s>S</s></button>
+        <button data-cmd="code" title="Mono / Code">&lt;/&gt;</button>
+        <button data-cmd="spoiler" title="Spoiler">▒</button>
+        <button data-cmd="link" title="Tambah link">🔗</button>
+        <button data-cmd="quote" title="Kutipan">❝</button>
+        <button data-cmd="heading" title="Judul">H</button>
+        <button data-cmd="hash" title="Hashtag">#</button>
+        <button data-cmd="mention" title="Mention">@</button>
+        <button data-cmd="emoji" title="Emoji">😀</button>
+        <div class="emoji hide" id="emojiBox"></div>
+      </div>
+      <div id="editor" contenteditable="true" data-ph="Tulis teks promosi di sini. Enter = baris baru. Blok teks lalu klik tombol format di atas."></div>
+      <p class="small mut" style="margin-top:6px">Tips: blok teks "ORDER DISINI" lalu klik 🔗 untuk membuat link. Tempel teks otomatis menjadi teks polos.</p>
+    </div>
+
+    <div class="card">
+      <h3>Media (Gambar / Video / GIF)</h3>
+      <div class="drop" id="drop">Tarik &amp; lepas file di sini, atau klik untuk memilih<br><span class="small">Bisa banyak gambar. Teks di atas menjadi caption.</span></div>
+      <input type="file" id="fileIn" multiple accept="image/*,video/*,.gif" class="hide">
+      <div class="thumbs" id="thumbs"></div>
+    </div>
+
+    <div class="card">
+      <h3>Tombol Link <button class="sm" id="btnPreset">+ Contoh ORDER &amp; CS</button></h3>
+      <div id="btnRows"></div>
+      <div class="row">
+        <button class="sm" id="btnAddBtn">+ Tambah Tombol</button>
+        <button class="sm" id="btnAddRow">+ Baris Baru</button>
+      </div>
+      <p class="small mut" style="margin-top:8px">Maksimal 3 tombol per baris. Catatan: akun Telegram biasa (UBot) tidak bisa mengirim inline keyboard asli, jadi tombol dikirim sebagai link teks klik di bagian bawah pesan.</p>
+    </div>
+    </div>
+  </div>
+
+  <!-- F-G. PREVIEW, SETTING, KIRIM -->
+  <div class="c3">
+    <div class="sticky">
+    <div class="card">
+      <h3>Preview Chat</h3>
+      <div class="chat"><div class="bub" id="pvBubble"></div><div class="ikb" id="pvBtns"></div></div>
+    </div>
+
+    <div class="card">
+      <h3>Pengaturan Kirim</h3>
+      <div class="set">
+        <div class="full"><label class="l">Jeda antar kirim (detik)</label>
+          <div class="row"><input id="setDelay" type="number" min="0" step="0.5" value="3" style="width:90px">
+          <label class="chk"><input type="checkbox" id="setRandom"> Acak jeda</label>
+          <input id="setMin" type="number" min="0" step="0.5" value="2" style="width:70px"> –
+          <input id="setMax" type="number" min="0" step="0.5" value="5" style="width:70px"></div></div>
+        <label class="chk"><input type="checkbox" id="setPin"> Pin pesan otomatis</label>
+        <label class="chk"><input type="checkbox" id="setDel"> Hapus promo lama dulu</label>
+        <label class="chk"><input type="checkbox" id="setSilent"> Silent (tanpa notifikasi)</label>
+        <label class="chk"><input type="checkbox" id="setLP"> Preview link web</label>
+        <div class="full"><label class="l">Waktu kirim</label>
+          <div class="seg"><button data-sch="now" class="on">Sekarang</button><button data-sch="at">Jadwalkan</button><button data-sch="repeat">Berulang</button></div>
+          <input type="datetime-local" id="setAt" class="hide">
+          <div id="setRep" class="row hide"><span>Kirim ulang tiap</span><input id="setHours" type="number" min="0.1" step="0.5" value="6" style="width:80px"><span>jam</span></div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <button class="btn-p btn-send" id="btnGo">🚀 KIRIM PROMOSI</button>
+      <div class="row" style="margin-top:10px"><button class="sm grow" id="btnSaveTpl">💾 Simpan sebagai Template</button></div>
+      <div id="prog" class="hide">
+        <div class="bar"><i id="barFill"></i></div>
+        <div id="progTxt" class="small"></div>
+        <button class="sm btn-d" id="btnCancel" style="margin-top:6px">Hentikan</button>
+        <div class="logs" id="logs"></div>
+      </div>
+    </div>
+    </div>
+  </div>
+
+</div>
+</section>
+
+<!-- ============ RIWAYAT ============ -->
+<section id="tab-history" class="tab"><div id="histList"></div></section>
+<!-- ============ TEMPLATE ============ -->
+<section id="tab-tpl" class="tab"><div id="tplList"></div></section>
+<!-- ============ JADWAL ============ -->
+<section id="tab-sched" class="tab"><div id="schedList"></div></section>
+<!-- ============ AKUN ============ -->
+<section id="tab-acc" class="tab">
+  <div id="accList"></div>
+  <a href="/index.html?add=1"><button class="btn-p">+ Tambah Akun Telegram</button></a>
+</section>
+</main>
+
+<div class="modal hide" id="linkModal"><div class="box card glass">
+  <h3>Tambah Link</h3>
+  <div class="f"><label class="small mut" for="lkText">Teks</label><input id="lkText" placeholder="ORDER DISINI"></div>
+  <div class="f"><label class="small mut" for="lkUrl">Link tujuan</label><input id="lkUrl" placeholder="https://smm.barz.web.id"></div>
+  <button class="sm" id="lkPreset" style="margin-bottom:12px">Isi: ORDER DISINI → smm.barz.web.id</button>
+  <div class="row"><button class="btn-p grow" id="lkOk">Pasang Link</button><button id="lkCancel">Batal</button></div>
+</div></div>
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>
