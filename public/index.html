@@ -3,55 +3,82 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Masuk • BARZ PROMOSI</title>
+<title>UBOT BARZ — Masuk / Daftar</title>
+<meta name="theme-color" content="#070a13">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body data-page="login">
 <div class="bgfx"><i></i><i></i><i></i></div>
 <div class="wrap">
   <div class="card glass login">
-    <div class="logo">BARZ PROMOSI</div>
-    <p class="sub" id="lgSub">Login akun web — owner pakai semua sesi, user pakai sesi sendiri.</p>
+    <div class="brand">
+      <div class="brand-badge">UB</div>
+      <div>
+        <div class="logo">UBOT <span>BARZ</span></div>
+        <div class="domain">ubot.barz.web.id</div>
+      </div>
+    </div>
+    <p class="sub" id="lgSub">Panel promosi Telegram multi-sesi. Masuk atau daftar dulu — sesi Telegram tersambung setelahnya.</p>
     <div id="warn" class="item hide er small"></div>
 
-    <!-- STEP 1: login akun web -->
+    <!-- ===== akun web: masuk / daftar ===== -->
     <div id="webBox">
-      <div class="f"><label for="wUser">Username</label>
-        <input id="wUser" autocomplete="username" placeholder="username" autofocus></div>
-      <div class="f"><label for="wPass">Password</label>
-        <input id="wPass" type="password" autocomplete="current-password" placeholder="••••••••"></div>
-      <button class="btn-p" style="width:100%" id="btnWeb">MASUK</button>
-      <p class="small mut" style="margin-top:10px;text-align:center">Akun web dibuat oleh owner di panel <b>Kelola User</b>.</p>
+      <div class="tabs" id="authTabs">
+        <button id="tabLogin" class="on" type="button">Masuk</button>
+        <button id="tabReg" type="button">Daftar</button>
+      </div>
+
+      <div id="formLogin">
+        <div class="f"><label for="wUser">Username</label>
+          <input id="wUser" autocomplete="username" placeholder="username" autofocus></div>
+        <div class="f"><label for="wPass">Password</label>
+          <input id="wPass" type="password" autocomplete="current-password" placeholder="••••••••"></div>
+        <button class="btn-p wide" id="btnWeb" type="button">MASUK</button>
+      </div>
+
+      <div id="formReg" class="hide">
+        <div class="f"><label for="rUser">Username baru</label>
+          <input id="rUser" autocomplete="username" placeholder="huruf kecil / angka / titik / _"></div>
+        <div class="f"><label for="rPass">Password</label>
+          <input id="rPass" type="password" autocomplete="new-password" placeholder="minimal 6 karakter"></div>
+        <div class="f"><label for="rPass2">Ulangi password</label>
+          <input id="rPass2" type="password" autocomplete="new-password" placeholder="ulangi password"></div>
+        <button class="btn-p wide" id="btnReg" type="button">DAFTAR &amp; MASUK</button>
+        <p class="small mut" style="text-align:center;margin-top:10px">1 akun per IP / jaringan. Langsung masuk setelah daftar.</p>
+      </div>
     </div>
 
-    <!-- STEP 2: sambungkan sesi telegram -->
+    <!-- ===== sambungkan sesi telegram ===== -->
     <div id="tgBox" class="hide">
       <h3 style="justify-content:center;margin-bottom:4px">Sambungkan Sesi Telegram</h3>
-      <p class="mut small" style="text-align:center;margin-bottom:14px">Cukup sekali — session tersimpan di server.</p>
+      <p class="mut small" style="text-align:center;margin-bottom:14px">Cukup sekali — session tersimpan aman di server.</p>
       <div class="tabs">
-        <button id="tabPhone" class="on">Nomor HP</button>
-        <button id="tabQr">QR Code</button>
+        <button id="tabPhone" class="on" type="button">Nomor HP</button>
+        <button id="tabQr" type="button">QR Code</button>
       </div>
 
       <div id="stPhone">
         <div class="f"><label for="phone">Nomor HP (format internasional)</label>
           <input id="phone" type="tel" inputmode="tel" placeholder="+628123456789" autocomplete="tel"></div>
-        <button class="btn-p" style="width:100%" id="btnSend">Kirim Kode OTP</button>
+        <button class="btn-p wide" id="btnSend" type="button">Kirim Kode OTP</button>
       </div>
 
       <div id="stCode" class="hide">
         <p class="mut small" style="margin-bottom:10px">Kode OTP dikirim ke aplikasi Telegram atau SMS kamu.</p>
         <div class="f"><label for="code">Kode OTP</label>
           <input id="code" inputmode="numeric" maxlength="8" placeholder="12345" autocomplete="one-time-code"></div>
-        <button class="btn-p" style="width:100%" id="btnVerify">Masuk</button>
-        <button style="width:100%;margin-top:8px" id="btnBack1">Ganti nomor</button>
+        <button class="btn-p wide" id="btnVerify" type="button">Masuk</button>
+        <button class="wide" id="btnBack1" type="button" style="margin-top:8px">Ganti nomor</button>
       </div>
 
       <div id="stPass" class="hide">
         <p class="mut small" style="margin-bottom:10px">Akun ini memakai verifikasi 2 langkah. Masukkan password Telegram kamu.</p>
         <div class="f"><label for="pass">Password 2 Langkah</label>
           <input id="pass" type="password" autocomplete="current-password"></div>
-        <button class="btn-p" style="width:100%" id="btnPass">Masuk</button>
+        <button class="btn-p wide" id="btnPass" type="button">Masuk</button>
       </div>
 
       <div id="stQr" class="hide" style="text-align:center">
@@ -60,6 +87,7 @@
       </div>
     </div>
   </div>
+  <p class="foot-note">UBOT BARZ • ubot.barz.web.id — kredensial diverifikasi di server, tidak pernah disimpan di halaman ini.</p>
 </div>
 <div id="toast"></div>
 <script src="app.js"></script>

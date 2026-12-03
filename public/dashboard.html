@@ -3,7 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Dashboard • BARZ PROMOSI</title>
+<title>UBOT BARZ — Dashboard</title>
+<meta name="theme-color" content="#070a13">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body data-page="dashboard">
@@ -11,7 +15,13 @@
 <div class="shell">
 
   <aside class="side glass">
-    <div class="logo side-logo">BARZ<span>PROMO</span></div>
+    <div class="brand side-brand">
+      <div class="brand-badge">UB</div>
+      <div>
+        <div class="logo">UBOT<span>BARZ</span></div>
+        <div class="domain">ubot.barz.web.id</div>
+      </div>
+    </div>
     <nav class="nav2">
       <button data-tab="send" class="on">🚀 <span>Kirim Promosi</span></button>
       <button data-tab="history">🕘 <span>Riwayat</span></button>
@@ -45,7 +55,7 @@
 
   <!-- A. TARGET -->
   <div>
-    <div class="card">
+    <div class="card glass">
       <h3>Pilih Target <span class="badge">Terpilih: <b id="tCount">0</b></span></h3>
       <input id="tSearch" placeholder="Cari grup / channel...">
       <div class="seg" style="margin-top:10px" id="tFilter">
@@ -65,7 +75,7 @@
 
   <!-- B-E. KONTEN -->
   <div>
-    <div class="card">
+    <div class="card glass">
       <h3>Mode Kirim</h3>
       <div class="modes">
         <label class="mode"><input type="radio" name="mode" value="direct" checked> <b>Send Langsung</b><span class="mut small">Teks + gambar sebagai pesan baru</span></label>
@@ -87,7 +97,7 @@
     </div>
 
     <div id="composeWrap">
-    <div class="card">
+    <div class="card glass">
       <h3>Teks Promosi <span class="mut small" id="charCount"></span></h3>
       <div class="tools" id="tools">
         <button data-cmd="bold" title="Tebal"><b>B</b></button>
@@ -108,21 +118,21 @@
       <p class="small mut" style="margin-top:6px">Tips: blok teks "ORDER DISINI" lalu klik 🔗 untuk membuat link. Tempel teks otomatis menjadi teks polos.</p>
     </div>
 
-    <div class="card">
+    <div class="card glass">
       <h3>Media (Gambar / Video / GIF)</h3>
       <div class="drop" id="drop">Tarik &amp; lepas file di sini, atau klik untuk memilih<br><span class="small">Bisa banyak gambar. Teks di atas menjadi caption.</span></div>
       <input type="file" id="fileIn" multiple accept="image/*,video/*,.gif" class="hide">
       <div class="thumbs" id="thumbs"></div>
     </div>
 
-    <div class="card">
+    <div class="card glass">
       <h3>Tombol Link <button class="sm" id="btnPreset">+ Contoh ORDER &amp; CS</button></h3>
       <div id="btnRows"></div>
       <div class="row">
         <button class="sm" id="btnAddBtn">+ Tambah Tombol</button>
         <button class="sm" id="btnAddRow">+ Baris Baru</button>
       </div>
-      <p class="small mut" style="margin-top:8px">Maksimal 3 tombol per baris. Catatan: akun Telegram biasa (UBot) tidak bisa mengirim inline keyboard asli, jadi tombol dikirim sebagai link teks klik di bagian bawah pesan.</p>
+      <p class="small mut" style="margin-top:8px">Maksimal 3 tombol per baris. Catatan: akun Telegram biasa (UBot) tidak bisa mengirim inline keyboard asli, jadi tombol dikirim sebagai link teks di bagian bawah pesan.</p>
     </div>
     </div>
   </div>
@@ -130,12 +140,12 @@
   <!-- F-G. PREVIEW, SETTING, KIRIM -->
   <div class="c3">
     <div class="sticky">
-    <div class="card">
+    <div class="card glass">
       <h3>Preview Chat</h3>
       <div class="chat"><div class="bub" id="pvBubble"></div><div class="ikb" id="pvBtns"></div></div>
     </div>
 
-    <div class="card">
+    <div class="card glass">
       <h3>Pengaturan Kirim</h3>
       <div class="set">
         <div class="full"><label class="l">Jeda antar kirim (detik)</label>
@@ -154,7 +164,7 @@
       </div>
     </div>
 
-    <div class="card">
+    <div class="card glass">
       <button class="btn-p btn-send" id="btnGo">🚀 KIRIM PROMOSI</button>
       <div class="row" style="margin-top:10px"><button class="sm grow" id="btnSaveTpl">💾 Simpan sebagai Template</button></div>
       <div id="prog" class="hide">
@@ -185,16 +195,16 @@
 <!-- ============ LIVE SESI (OWNER) ============ -->
 <section id="tab-live" class="tab">
   <div class="lvgrid">
-    <div class="card">
+    <div class="card glass">
       <h3>Sesi Semua User <button class="sm" id="lvRefresh">↻</button></h3>
       <div class="tlist lv" id="lvSessions"><div class="empty">Memuat...</div></div>
       <button class="btn-p sm hide" id="lvUse" style="width:100%;margin-top:10px">🚀 Pakai Sesi Ini buat Kirim</button>
     </div>
-    <div class="card">
+    <div class="card glass">
       <h3 id="lvChatTitle">Chat</h3>
       <div class="tlist lv" id="lvChats"><div class="empty">Pilih sesi di kiri dulu</div></div>
     </div>
-    <div class="card">
+    <div class="card glass">
       <h3 id="lvMsgTitle">Pesan Baru</h3>
       <div class="lvmsg" id="lvMsgs"><div class="empty">Pilih chat dulu.<br><span class="small">Hanya pesan BARU yang muncul di sini — chat lama tidak ditampilkan.</span></div></div>
     </div>
@@ -203,7 +213,11 @@
 
 <!-- ============ KELOLA USER (OWNER) ============ -->
 <section id="tab-users" class="tab">
-  <div class="card">
+  <div class="card glass">
+    <h3>Statistik Panel</h3>
+    <div class="chips" id="statChips"></div>
+  </div>
+  <div class="card glass">
     <h3>Buat Akun Baru</h3>
     <div class="row">
       <input id="nuName" placeholder="username" style="flex:1;min-width:140px">
@@ -211,7 +225,7 @@
       <select id="nuRole" style="width:auto"><option value="user">user</option><option value="owner">owner</option></select>
       <button class="btn-p" id="nuAdd">Buat</button>
     </div>
-    <p class="small mut" style="margin-top:8px">User biasa hanya bisa memakai sesi Telegram yang mereka login sendiri. Owner bisa memakai semua sesi + lihat live chat.</p>
+    <p class="small mut" style="margin-top:8px">User juga bisa daftar sendiri di halaman login (1 akun per IP). Owner bisa memakai semua sesi + lihat live chat. "Ganti Password" otomatis mengakhiri semua login lama user itu.</p>
   </div>
   <div id="userList"></div>
 </section>
