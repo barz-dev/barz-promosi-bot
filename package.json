@@ -1,7 +1,7 @@
 {
   "name": "barz-promosi-bot",
-  "version": "1.0.0",
-  "description": "BARZ PROMOSI BOT - Web UBot promosi Telegram",
+  "version": "2.0.0",
+  "description": "BARZ PROMOSI BOT - Web UBot promosi Telegram multi-user (owner + user)",
   "main": "server.js",
   "scripts": { "start": "node server.js" },
   "engines": { "node": ">=18" },
