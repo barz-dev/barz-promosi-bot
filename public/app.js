@@ -4,7 +4,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const TOK = 'barz_token', ACC = 'barz_acc';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const fmtDate = (t) => new Date(t).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+const fmtDate = (t) => t ? new Date(t).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) : '—';
 const ME = { user: '', role: 'user' };
 const token = () => localStorage.getItem(TOK) || '';
 const photoUrl = (acc, id) => `/api/photo/${acc}/${id}?t=${encodeURIComponent(token())}`;
@@ -27,6 +27,9 @@ async function api(path, opts = {}) {
     throw new Error('Sesi habis, silakan login ulang');
   }
   const d = await r.json().catch(() => ({}));
+  // FIX UTAMA: simpan token otomatis saat login/register sukses — dulu token tidak pernah disimpan
+  // sehingga selalu keluar "Sesi habis, silakan login ulang" tepat setelah masuk.
+  if (d && d.token) localStorage.setItem(TOK, d.token);
   if (!r.ok) throw new Error(d.error || 'Terjadi kesalahan');
   return d;
 }
@@ -38,7 +41,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (p === 'dashboard') initDash();
 });
 
-/* =================== LOGIN =================== */
+/* =================== LOGIN / REGISTER =================== */
 async function initLogin() {
   let pid = null, qrTimer = null;
   const steps = ['stPhone', 'stCode', 'stPass', 'stQr'];
@@ -56,6 +59,10 @@ async function initLogin() {
     } catch { localStorage.removeItem(TOK); }
   }
 
+  /* tab Masuk / Daftar */
+  $('#tabLogin').onclick = () => { $('#tabLogin').classList.add('on'); $('#tabReg').classList.remove('on'); $('#formLogin').classList.remove('hide'); $('#formReg').classList.add('hide'); };
+  $('#tabReg').onclick = () => { $('#tabReg').classList.add('on'); $('#tabLogin').classList.remove('on'); $('#formReg').classList.remove('hide'); $('#formLogin').classList.add('hide'); };
+
   $('#btnWeb').onclick = async () => {
     const u = $('#wUser').value.trim(), p = $('#wPass').value;
     if (!u || !p) return toast('Isi username & password', 'err');
@@ -69,8 +76,27 @@ async function initLogin() {
     } catch (e) { toast(e.message, 'err'); }
     btn.disabled = false;
   };
+
+  $('#btnReg').onclick = async () => {
+    const u = $('#rUser').value.trim().toLowerCase(), p = $('#rPass').value, p2 = $('#rPass2').value;
+    if (!u || !p) return toast('Isi username & password', 'err');
+    if (p !== p2) return toast('Ulangi password tidak sama', 'err');
+    const btn = $('#btnReg'); btn.disabled = true;
+    try {
+      await api('/web/register', { method: 'POST', body: { u, p } });
+      toast('Akun dibuat — langsung masuk');
+      const a = await api('/accounts');
+      if (!a.configured) { const w = $('#warn'); w.classList.remove('hide'); w.textContent = 'API_ID / API_HASH belum diisi di server (Variables Railway).'; }
+      if (a.accounts.length && !wantAdd) return (location.href = '/dashboard.html');
+      openTg();
+    } catch (e) { toast(e.message, 'err'); }
+    btn.disabled = false;
+  };
   $('#wUser').addEventListener('keydown', (e) => e.key === 'Enter' && $('#btnWeb').click());
   $('#wPass').addEventListener('keydown', (e) => e.key === 'Enter' && $('#btnWeb').click());
+  $('#rUser').addEventListener('keydown', (e) => e.key === 'Enter' && $('#btnReg').click());
+  $('#rPass').addEventListener('keydown', (e) => e.key === 'Enter' && $('#btnReg').click());
+  $('#rPass2').addEventListener('keydown', (e) => e.key === 'Enter' && $('#btnReg').click());
 
   /* --- alur login sesi Telegram --- */
   $('#tabPhone').onclick = () => { stopQr(); $('#tabPhone').classList.add('on'); $('#tabQr').classList.remove('on'); show(pid ? 'stCode' : 'stPhone'); };
@@ -522,7 +548,7 @@ async function loadSchedules() {
 }
 function renderAccounts() {
   const box = $('#accList');
-  box.innerHTML = S.accounts.map((a) => `<div class="item"><div class="row">${avatar(a.id, a.id, a.name)}<div style="flex:1"><div class="t">${esc(a.name)} ${a.id === S.acc ? '<span class="badge">Aktif</span>' : ''}${ME.role === 'owner' && a.owner && a.owner !== ME.user ? `<span class="badge ow">milik @${esc(a.owner)}</span>` : ''}</div><div class="small mut">${esc(a.phone)} ${a.username ? '• @' + esc(a.username) : ''}</div></div></div><div class="row" style="margin-top:10px">${a.id !== S.acc ? `<button class="btn-p sm" data-use="${a.id}">Pakai Akun Ini</button>` : ''}<button class="sm btn-d" data-out="${a.id}">Logout</button></div></div>`).join('') || '<div class="empty">Belum ada sesi. Klik tombol di bawah untuk login Telegram.</div>';
+  box.innerHTML = S.accounts.map((a) => `<div class="item"><div class="row">${avatar(a.id, a.id, a.name)}<div style="flex:1"><div class="t">${esc(a.name)} ${a.id === S.acc ? '<span class="badge">Aktif</span>' : ''}${ME.role === 'owner' && a.owner && a.owner !== ME.user ? `<span class="badge ow">milik @${esc(a.owner)}</span>` : ''}${a.dead ? '<span class="badge lk">⚠️ sesi mati — login ulang</span>' : ''}</div><div class="small mut">${esc(a.phone)} ${a.username ? '• @' + esc(a.username) : ''}</div></div></div><div class="row" style="margin-top:10px">${a.id !== S.acc ? `<button class="btn-p sm" data-use="${a.id}">Pakai Akun Ini</button>` : ''}<button class="sm btn-d" data-out="${a.id}">Logout</button></div></div>`).join('') || '<div class="empty">Belum ada sesi. Klik tombol di bawah untuk login Telegram.</div>';
   box.onclick = async (e) => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.use) { S.acc = b.dataset.use; localStorage.setItem(ACC, S.acc); renderAccSel(); loadDialogs(); renderAccounts(); toast('Akun diganti'); }
@@ -600,7 +626,7 @@ async function lvPoll() {
   if (first || stick) box.scrollTop = box.scrollHeight;
 }
 
-/* ---------- KELOLA USER (owner) ---------- */
+/* ---------- KELOLA USER (owner — full control) ---------- */
 function initUsers() {
   $('#nuAdd').onclick = async () => {
     const u = $('#nuName').value.trim(), p = $('#nuPass').value;
@@ -615,12 +641,31 @@ function initUsers() {
 async function loadUsers() {
   const box = $('#userList'); box.innerHTML = '<div class="empty">Memuat...</div>';
   try {
-    const list = (await api('/web/users')).users;
-    box.innerHTML = list.map((u) => `<div class="item"><div class="row"><span class="av u">${esc((u.u || '?').charAt(0).toUpperCase())}</span><div style="flex:1"><div class="t">${esc(u.u)} ${u.role === 'owner' ? '<span class="badge ow">OWNER</span>' : '<span class="badge">user</span>'}</div><div class="small mut">${u.sessions} sesi Telegram • dibuat ${fmtDate(u.created)}</div></div>${u.u === 'barz' ? '<span class="badge ow">akun utama</span>' : `<button class="sm btn-d" data-udu="${esc(u.u)}">Hapus</button>`}</div></div>`).join('');
+    const [ul, st] = await Promise.all([api('/web/users'), api('/web/stats').catch(() => null)]);
+    const chips = $('#statChips');
+    if (chips && st) {
+      chips.innerHTML = [
+        ['User', st.users], ['Sesi Telegram', st.sessions], ['Sesi online', st.online],
+        ['Total kirim', st.sent], ['Riwayat job', st.jobs], ['Jadwal aktif', st.schedules],
+      ].map(([k, v]) => `<div class="chip"><b>${v}</b><span>${k}</span></div>`).join('');
+    }
+    box.innerHTML = ul.users.map((u) => `<div class="item"><div class="row"><span class="av u">${esc((u.u || '?').charAt(0).toUpperCase())}</span><div style="flex:1"><div class="t">${esc(u.u)} ${u.role === 'owner' ? '<span class="badge ow">OWNER</span>' : '<span class="badge">user</span>'}${u.u === ME.user ? ' <span class="badge">kamu</span>' : ''}</div><div class="small mut">${u.sessions} sesi Telegram • login terakhir ${fmtDate(u.lastLogin)}${u.ip ? ' • IP ' + esc(u.ip) : ''}</div></div><div class="row">${u.u === ME.user ? '' : `<button class="sm" data-urs="${esc(u.u)}">Ganti Password</button><button class="sm btn-d" data-udu="${esc(u.u)}">Hapus</button>`}</div></div></div>`).join('');
     box.onclick = async (e) => {
-      const b = e.target.closest('[data-udu]'); if (!b) return;
-      if (!confirm('Hapus user ' + b.dataset.udu + '?')) return;
-      try { await api('/web/users/' + b.dataset.udu, { method: 'DELETE' }); loadUsers(); toast('User dihapus'); } catch (err) { toast(err.message, 'err'); }
+      const b = e.target.closest('button'); if (!b) return;
+      try {
+        if (b.dataset.urs) {
+          const np = prompt('Password baru untuk "' + b.dataset.urs + '" (min 6 karakter):');
+          if (!np) return;
+          await api('/web/users/' + b.dataset.urs + '/reset', { method: 'POST', body: { p: np } });
+          toast('Password diganti — semua login lama user itu otomatis berakhir');
+          loadUsers();
+        }
+        if (b.dataset.udu) {
+          if (!confirm('Hapus user ' + b.dataset.udu + '?')) return;
+          await api('/web/users/' + b.dataset.udu, { method: 'DELETE' });
+          loadUsers(); toast('User dihapus');
+        }
+      } catch (err) { toast(err.message, 'err'); }
     };
   } catch (e) { box.innerHTML = ''; toast(e.message, 'err'); }
 }
