@@ -2,13 +2,14 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const KEY = 'barz_key', ACC = 'barz_acc';
+const TOK = 'barz_token', ACC = 'barz_acc';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const keyQ = () => encodeURIComponent(localStorage.getItem(KEY) || '');
-const photoUrl = (acc, id) => `/api/photo/${acc}/${id}?k=${keyQ()}`;
-const mediaUrl = (id) => `/api/media/${id}?k=${keyQ()}`;
-const fixUrl = (u) => { u = (u || '').trim(); return u && !/^(https?:|tg:|mailto:)/i.test(u) ? 'https://' + u : u; };
 const fmtDate = (t) => new Date(t).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+const ME = { user: '', role: 'user' };
+const token = () => localStorage.getItem(TOK) || '';
+const photoUrl = (acc, id) => `/api/photo/${acc}/${id}?t=${encodeURIComponent(token())}`;
+const mediaUrl = (id) => `/api/media/${id}?t=${encodeURIComponent(token())}`;
+const fixUrl = (u) => { u = (u || '').trim(); return u && !/^(https?:|tg:|mailto:)/i.test(u) ? 'https://' + u : u; };
 
 function toast(msg, type = 'ok') {
   const box = $('#toast'); if (!box) return;
@@ -16,14 +17,14 @@ function toast(msg, type = 'ok') {
   setTimeout(() => d.remove(), 4200);
 }
 async function api(path, opts = {}) {
-  const headers = { 'x-key': localStorage.getItem(KEY) || '' };
+  const headers = { Authorization: 'Bearer ' + token() };
   let body = opts.body;
   if (body && !(body instanceof FormData)) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(body); }
   const r = await fetch('/api' + path, { method: opts.method || 'GET', headers, body });
   if (r.status === 401) {
-    const k = prompt('Masukkan Kunci Akses BARZ:');
-    if (k) { localStorage.setItem(KEY, k); return api(path, opts); }
-    throw new Error('Kunci akses diperlukan');
+    localStorage.removeItem(TOK);
+    if (document.body.dataset.page !== 'login') location.href = '/index.html';
+    throw new Error('Sesi habis, silakan login ulang');
   }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(d.error || 'Terjadi kesalahan');
@@ -42,23 +43,36 @@ async function initLogin() {
   let pid = null, qrTimer = null;
   const steps = ['stPhone', 'stCode', 'stPass', 'stQr'];
   const show = (id) => steps.forEach((x) => $('#' + x).classList.toggle('hide', x !== id));
-  const done = (acc) => { localStorage.setItem(ACC, acc.id); location.href = '/dashboard.html'; };
   const stopQr = () => { clearInterval(qrTimer); qrTimer = null; };
-  const busy = (btn, on) => { btn.disabled = on; };
+  const done = () => { location.href = '/dashboard.html'; };
+  const wantAdd = new URLSearchParams(location.search).has('add');
+  const openTg = () => { $('#webBox').classList.add('hide'); $('#tgBox').classList.remove('hide'); };
 
-  let list = [];
-  try {
-    const r = await api('/accounts'); list = r.accounts;
-    if (!r.configured) { const w = $('#warn'); w.classList.remove('hide'); w.textContent = 'API_ID / API_HASH belum diisi di server (.env / Variables Railway).'; }
-  } catch (e) { toast(e.message, 'err'); }
-  const add = new URLSearchParams(location.search).has('add');
-  if (list.length && !add) {
-    $('#saved').classList.remove('hide'); $('#loginBox').classList.add('hide');
-    $('#savedList').innerHTML = list.map((a) => `<div class="accrow">${avatar(a.id, a.id, a.name)}<div class="grow" style="flex:1"><b>${esc(a.name)}</b><div class="small mut">${esc(a.phone || a.username || a.id)}</div></div><button class="btn-p sm" data-use="${a.id}">Masuk</button></div>`).join('');
-    $('#savedList').addEventListener('click', (e) => { const b = e.target.closest('[data-use]'); if (b) done({ id: b.dataset.use }); });
-    $('#btnAdd').onclick = () => { $('#saved').classList.add('hide'); $('#loginBox').classList.remove('hide'); };
+  if (token()) {
+    try {
+      const a = await api('/accounts');
+      if (wantAdd || !a.accounts.length) return openTg();
+      return (location.href = '/dashboard.html');
+    } catch { localStorage.removeItem(TOK); }
   }
 
+  $('#btnWeb').onclick = async () => {
+    const u = $('#wUser').value.trim(), p = $('#wPass').value;
+    if (!u || !p) return toast('Isi username & password', 'err');
+    const btn = $('#btnWeb'); btn.disabled = true;
+    try {
+      await api('/web/login', { method: 'POST', body: { u, p } });
+      const a = await api('/accounts');
+      if (!a.configured) { const w = $('#warn'); w.classList.remove('hide'); w.textContent = 'API_ID / API_HASH belum diisi di server (Variables Railway).'; }
+      if (a.accounts.length && !wantAdd) return (location.href = '/dashboard.html');
+      openTg();
+    } catch (e) { toast(e.message, 'err'); }
+    btn.disabled = false;
+  };
+  $('#wUser').addEventListener('keydown', (e) => e.key === 'Enter' && $('#btnWeb').click());
+  $('#wPass').addEventListener('keydown', (e) => e.key === 'Enter' && $('#btnWeb').click());
+
+  /* --- alur login sesi Telegram --- */
   $('#tabPhone').onclick = () => { stopQr(); $('#tabPhone').classList.add('on'); $('#tabQr').classList.remove('on'); show(pid ? 'stCode' : 'stPhone'); };
   $('#tabQr').onclick = async () => {
     $('#tabQr').classList.add('on'); $('#tabPhone').classList.remove('on'); show('stQr'); stopQr();
@@ -69,7 +83,7 @@ async function initLogin() {
         try {
           const s = await api('/qr/status?pid=' + pid);
           if (s.qr) $('#qrImg').src = s.qr;
-          if (s.status === 'ok') { stopQr(); done(s.account); }
+          if (s.status === 'ok') { stopQr(); done(); }
           if (s.status === '2fa') { stopQr(); show('stPass'); }
         } catch (e) { stopQr(); toast(e.message, 'err'); }
       }, 2000);
@@ -78,25 +92,25 @@ async function initLogin() {
   $('#btnSend').onclick = async () => {
     const phone = $('#phone').value.trim();
     if (!phone) return toast('Isi nomor HP dulu', 'err');
-    busy($('#btnSend'), true);
+    $('#btnSend').disabled = true;
     try { const r = await api('/auth/send-code', { method: 'POST', body: { phone } }); pid = r.pid; show('stCode'); $('#code').focus(); }
     catch (e) { toast(e.message, 'err'); }
-    busy($('#btnSend'), false);
+    $('#btnSend').disabled = false;
   };
   $('#btnBack1').onclick = () => { pid = null; show('stPhone'); };
   $('#btnVerify').onclick = async () => {
-    busy($('#btnVerify'), true);
+    $('#btnVerify').disabled = true;
     try {
       const r = await api('/auth/verify', { method: 'POST', body: { pid, code: $('#code').value } });
-      if (r.need2fa) { show('stPass'); $('#pass').focus(); } else done(r.account);
+      if (r.need2fa) { show('stPass'); $('#pass').focus(); } else done();
     } catch (e) { toast(e.message, 'err'); }
-    busy($('#btnVerify'), false);
+    $('#btnVerify').disabled = false;
   };
   $('#btnPass').onclick = async () => {
-    busy($('#btnPass'), true);
-    try { const r = await api('/auth/password', { method: 'POST', body: { pid, password: $('#pass').value } }); done(r.account); }
+    $('#btnPass').disabled = true;
+    try { await api('/auth/password', { method: 'POST', body: { pid, password: $('#pass').value } }); done(); }
     catch (e) { toast(e.message, 'err'); }
-    busy($('#btnPass'), false);
+    $('#btnPass').disabled = false;
   };
   $('#phone').addEventListener('keydown', (e) => e.key === 'Enter' && $('#btnSend').click());
   $('#code').addEventListener('keydown', (e) => e.key === 'Enter' && $('#btnVerify').click());
@@ -104,30 +118,50 @@ async function initLogin() {
 }
 
 /* =================== DASHBOARD =================== */
-const S = { acc: null, accounts: [], dialogs: [], sel: new Set(), filter: 'all', media: [], buttons: [[]], mode: 'direct', source: null, editTpl: null, job: null, sch: 'now', range: null };
-const EMOJI = '😀 😁 😂 🤣 😊 😍 😘 😎 🤩 🥳 😉 🙏 👍 👏 🙌 💪 🔥 ✨ ⭐ 🌟 💯 ✅ ❌ ⚡ 💥 🎉 🎁 🛒 💰 💸 💳 📈 🚀 📢 📣 📞 ☎️ 💬 📲 📱 🔔 ⏰ 📅 🔗 👉 👈 👇 👆 ➡️ ⬇️ ✔️ ❤️ 💙 💜 🖤 🤝 🏆 🥇 🆓 🆕 🔝 🛍️ 📦 🚚 💎 👑 🎯 ⚠️ ❗ ❓ 💡 📌 📍 🔥 🤑 😱 🥰 😇 🤗 🙈 👀 💌 🎵'.split(' ');
+const S = { acc: null, accounts: [], dialogs: [], sel: new Set(), filter: 'all', media: [], buttons: [[]], mode: 'direct', source: null, editTpl: null, job: null, sch: 'now', range: null, showLock: false };
+const EMOJI = '😀 😁 😂 🤣 😊 😍 😘 😎 🤩 🥳 😉 🙏 👍 👏 🙌 💪 🔥 ✨ ⭐ 🌟 💯 ✅ ❌ ⚡ 💥 🎉 🎁 🛒 💰 💸 💳 📈 🚀 📢 📣 📞 ☎️ 💬 📲 📱 🔔 ⏰ 📅 🔗 👉 👈 👇 👆 ➡️ ⬇️ ✔️ ❤️ 💙 💜 🖤 🤝 🏆 🥇 🆓 🆕 🔝 🛍️ 📦 🚚 💎 👑 🎯 ⚠️ ❗ ❓ 💡 📌 📍 🤑 😱 🥰 😇 🤗 🙈 👀 💌 🎵'.split(' ');
 
 async function initDash() {
-  try { S.accounts = (await api('/accounts')).accounts; } catch (e) { toast(e.message, 'err'); }
-  if (!S.accounts.length) return (location.href = '/index.html');
+  try {
+    const me = await api('/web/me');
+    ME.user = me.user; ME.role = me.role;
+  } catch { return; }
+  $('#uName').textContent = ME.user;
+  $('#uRole').textContent = ME.role === 'owner' ? 'OWNER' : 'USER';
+  $('#uRole').classList.toggle('ow', ME.role === 'owner');
+  $('#uAv').textContent = (ME.user[0] || '?').toUpperCase();
+  if (ME.role === 'owner') $$('.only-owner').forEach((x) => x.classList.remove('hide'));
+  $('#btnLogout').onclick = async () => {
+    try { await api('/web/logout', { method: 'POST' }); } catch {}
+    localStorage.removeItem(TOK); localStorage.removeItem(ACC);
+    location.href = '/index.html';
+  };
+  try {
+    const r = await api('/accounts');
+    S.accounts = r.accounts;
+    if (!r.configured) { const st = $('#apiStat'); st.textContent = 'API_ID/API_HASH kosong'; st.classList.add('er'); toast('API_ID / API_HASH belum diisi di server!', 'err'); }
+    else $('#apiStat').textContent = 'API siap';
+  } catch (e) { toast(e.message, 'err'); }
+  if (!S.accounts.length) return (location.href = '/index.html?add=1');
   S.acc = localStorage.getItem(ACC);
   if (!S.accounts.find((a) => a.id === S.acc)) S.acc = S.accounts[0].id;
   localStorage.setItem(ACC, S.acc);
-  renderAccSel(); initTabs(); initEditor(); initMedia(); initButtons(); initSettings(); initTargets(); initMode(); initSend();
+  renderAccSel(); initTabs(); initEditor(); initMedia(); initButtons(); initSettings(); initTargets(); initMode(); initSend(); initLive(); initUsers();
   renderMedia(); renderButtons(); renderPreview(); loadDialogs();
 }
 
 function renderAccSel() {
   const s = $('#accSel');
-  s.innerHTML = S.accounts.map((a) => `<option value="${a.id}" ${a.id === S.acc ? 'selected' : ''}>${esc(a.name)} ${esc(a.phone)}</option>`).join('');
+  s.innerHTML = S.accounts.map((a) => `<option value="${a.id}" ${a.id === S.acc ? 'selected' : ''}>${esc(a.name)} ${esc(a.phone)}${ME.role === 'owner' && a.owner && a.owner !== ME.user ? ' • @' + esc(a.owner) : ''}</option>`).join('');
   s.onchange = () => { S.acc = s.value; localStorage.setItem(ACC, S.acc); S.source = null; loadDialogs(); renderPreview(); };
 }
 function switchTab(t) {
-  $$('.nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
+  $$('.nav2 button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
   $$('.tab').forEach((x) => x.classList.toggle('active', x.id === 'tab-' + t));
   if (t === 'history') loadHistory(); if (t === 'tpl') loadTemplates(); if (t === 'sched') loadSchedules(); if (t === 'acc') renderAccounts();
+  if (t === 'live') lvLoadSessions(); if (t === 'users') loadUsers();
 }
-function initTabs() { $$('.nav button').forEach((b) => (b.onclick = () => switchTab(b.dataset.tab))); }
+function initTabs() { $$('.nav2 button').forEach((b) => (b.onclick = () => switchTab(b.dataset.tab))); }
 
 /* ---------- target ---------- */
 function initTargets() {
@@ -140,7 +174,7 @@ function initTargets() {
   $$('[data-sel]').forEach((b) => (b.onclick = () => {
     const k = b.dataset.sel;
     if (k === 'none') S.sel.clear();
-    else S.dialogs.filter((d) => (k === 'all' ? d.type !== 'user' : d.type === k)).forEach((d) => S.sel.add(d.id));
+    else S.dialogs.filter((d) => d.canSend !== false && (k === 'all' ? d.type !== 'user' : d.type === k)).forEach((d) => S.sel.add(d.id));
     renderTargets();
   }));
   $('#tList').addEventListener('change', (e) => {
@@ -157,10 +191,18 @@ async function loadDialogs(force) {
 }
 function renderTargets() {
   const q = $('#tSearch').value.toLowerCase();
-  const list = S.dialogs.filter((d) => (S.filter === 'all' || d.type === S.filter) && d.name.toLowerCase().includes(q));
+  const sendable = S.dialogs.filter((d) => d.canSend !== false);
+  const locked = S.dialogs.filter((d) => d.canSend === false);
+  const pool = S.showLock ? S.dialogs : sendable;
+  const list = pool.filter((d) => (S.filter === 'all' || d.type === S.filter) && d.name.toLowerCase().includes(q));
   const tl = { group: 'Grup', channel: 'Channel', user: 'Pribadi' };
-  $('#tList').innerHTML = list.map((d) => `<label class="trow"><input type="checkbox" data-id="${d.id}" ${S.sel.has(d.id) ? 'checked' : ''}>${avatar(S.acc, d.id, d.name)}<span class="tn"><b>${esc(d.name)}</b><span class="small mut">${d.members ? d.members.toLocaleString('id-ID') + ' member' : '—'}</span></span><span class="badge">${tl[d.type]}</span></label>`).join('') || '<div class="empty">Tidak ada chat ditemukan.</div>';
+  $('#tList').innerHTML = list.map((d) => `<label class="trow ${d.canSend === false ? 'lockrow' : ''}"><input type="checkbox" data-id="${d.id}" ${S.sel.has(d.id) ? 'checked' : ''} ${d.canSend === false ? 'disabled' : ''}>${avatar(S.acc, d.id, d.name)}<span class="tn"><b>${esc(d.name)}</b><span class="small mut">${d.canSend === false ? '🔒 ' + esc(d.lock || 'tanpa akses') : d.members ? d.members.toLocaleString('id-ID') + ' member' : '—'}</span></span><span class="badge">${tl[d.type]}</span></label>`).join('') || '<div class="empty">Tidak ada chat ditemukan.</div>';
   $('#tCount').textContent = S.sel.size;
+  $('#tNote').innerHTML = locked.length
+    ? `🧠 Pintar: ${locked.length} chat disembunyikan otomatis (grup tutup / mute / bukan admin) — ga bakal dikirim. <a href="#" class="tgl" id="tglLock">${S.showLock ? 'sembunyikan' : 'tampilkan'}</a>`
+    : '';
+  const tg = $('#tglLock');
+  if (tg) tg.onclick = (e) => { e.preventDefault(); S.showLock = !S.showLock; renderTargets(); };
 }
 
 /* ---------- mode & sumber ---------- */
@@ -185,7 +227,7 @@ function initMode() {
   };
 }
 function fillSource() {
-  $('#srcChat').innerHTML = S.dialogs.filter((d) => d.type !== 'user').map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('');
+  $('#srcChat').innerHTML = S.dialogs.filter((d) => d.type !== 'user').map((d) => `<option value="${d.id}">${esc(d.name)}${d.canSend === false ? ' 🔒' : ''}</option>`).join('');
 }
 function renderMsgs(ms, chat) {
   const name = (S.dialogs.find((d) => d.id === chat) || {}).name || chat;
@@ -404,15 +446,15 @@ async function pollJob(id) {
     let j;
     try { j = await api('/jobs/' + id); } catch (e) { toast(e.message, 'err'); break; }
     renderJob(j);
-    if (j.status !== 'berjalan') { toast(`Selesai: ${j.ok} sukses, ${j.fail} gagal`, j.fail ? 'err' : 'ok'); break; }
+    if (j.status !== 'berjalan') { toast(`Selesai: ${j.ok} sukses, ${j.fail} gagal${j.skip ? ', ' + j.skip + ' dilewati' : ''}`, j.fail ? 'err' : 'ok'); break; }
     await sleep(1200);
   }
   $('#btnCancel').classList.add('hide'); S.job = null;
 }
 function renderJob(j) {
   $('#barFill').style.width = (j.total ? (j.done / j.total) * 100 : 0) + '%';
-  $('#progTxt').innerHTML = `${j.status === 'berjalan' ? 'Mengirim' : 'Status: ' + esc(j.status)} <b>${j.done}/${j.total}</b> • <span class="ok">Sukses ${j.ok}</span> • <span class="er">Gagal ${j.fail}</span>`;
-  $('#logs').innerHTML = j.logs.slice().reverse().map((l) => `<div class="log"><span class="${l.ok ? 'ok' : 'er'}">${l.ok ? '✔' : '✖'}</span><b>${esc(l.name)}</b><span class="mut">${esc(l.msg)}</span></div>`).join('');
+  $('#progTxt').innerHTML = `${j.status === 'berjalan' ? 'Mengirim' : 'Status: ' + esc(j.status)} <b>${j.done}/${j.total}</b> • <span class="ok">Sukses ${j.ok}</span> • <span class="er">Gagal ${j.fail}</span>${j.skip ? ' • <span class="sk">Lewat (anon) ' + j.skip + '</span>' : ''}`;
+  $('#logs').innerHTML = j.logs.slice().reverse().map((l) => `<div class="log"><span class="${l.skip ? 'sk' : l.ok ? 'ok' : 'er'}">${l.skip ? '⏭' : l.ok ? '✔' : '✖'}</span><b>${esc(l.name)}</b><span class="mut">${esc(l.msg)}</span></div>`).join('');
 }
 
 /* ---------- template ---------- */
@@ -453,7 +495,7 @@ async function loadHistory() {
   const box = $('#histList'); box.innerHTML = '<div class="empty">Memuat...</div>';
   try {
     const list = (await api('/history')).history;
-    box.innerHTML = list.map((h) => `<div class="item"><div class="t">${esc(h.title)}</div><div class="small mut">${fmtDate(h.at)} • ${h.targets} target • <span class="ok">${h.ok} sukses</span> • <span class="er">${h.fail} gagal</span> • ${esc(h.status)}</div><div class="row" style="margin-top:10px"><button class="btn-p sm" data-re="${h.id}">Kirim Ulang</button><button class="sm" data-lg="${h.id}">Detail Log</button><button class="sm btn-d" data-dl="${h.id}">Hapus</button></div><div class="logs hide" id="lg-${h.id}"></div></div>`).join('') || '<div class="empty">Belum ada riwayat pengiriman.</div>';
+    box.innerHTML = list.map((h) => `<div class="item"><div class="t">${esc(h.title)}</div><div class="small mut">${fmtDate(h.at)} • ${h.targets} target • <span class="ok">${h.ok} sukses</span> • <span class="er">${h.fail} gagal</span>${h.skip ? ' • <span class="sk">' + h.skip + ' dilewati</span>' : ''} • ${esc(h.status)}</div><div class="row" style="margin-top:10px"><button class="btn-p sm" data-re="${h.id}">Kirim Ulang</button><button class="sm" data-lg="${h.id}">Detail Log</button><button class="sm btn-d" data-dl="${h.id}">Hapus</button></div><div class="logs hide" id="lg-${h.id}"></div></div>`).join('') || '<div class="empty">Belum ada riwayat pengiriman.</div>';
     box.onclick = async (e) => {
       const b = e.target.closest('button'); if (!b) return;
       try {
@@ -461,9 +503,10 @@ async function loadHistory() {
         if (b.dataset.dl) { await api('/history/' + b.dataset.dl, { method: 'DELETE' }); loadHistory(); }
         if (b.dataset.lg) {
           const el = $('#lg-' + b.dataset.lg);
-          if (!el.classList.toggle('hide') === false) return;
+          if (!el.classList.contains('hide')) { el.classList.add('hide'); return; }
+          el.classList.remove('hide');
           const lg = (await api('/history')).history.find((x) => x.id === b.dataset.lg).logs || [];
-          el.innerHTML = lg.map((l) => `<div class="log"><span class="${l.ok ? 'ok' : 'er'}">${l.ok ? '✔' : '✖'}</span><b>${esc(l.name)}</b><span class="mut">${esc(l.msg)}</span></div>`).join('') || '<div class="empty">Belum ada log.</div>';
+          el.innerHTML = lg.map((l) => `<div class="log"><span class="${l.skip ? 'sk' : l.ok ? 'ok' : 'er'}">${l.skip ? '⏭' : l.ok ? '✔' : '✖'}</span><b>${esc(l.name)}</b><span class="mut">${esc(l.msg)}</span></div>`).join('') || '<div class="empty">Belum ada log.</div>';
         }
       } catch (err) { toast(err.message, 'err'); }
     };
@@ -479,7 +522,7 @@ async function loadSchedules() {
 }
 function renderAccounts() {
   const box = $('#accList');
-  box.innerHTML = S.accounts.map((a) => `<div class="item"><div class="row">${avatar(a.id, a.id, a.name)}<div style="flex:1"><div class="t">${esc(a.name)} ${a.id === S.acc ? '<span class="badge">Aktif</span>' : ''}</div><div class="small mut">${esc(a.phone)} ${a.username ? '• @' + esc(a.username) : ''}</div></div></div><div class="row" style="margin-top:10px">${a.id !== S.acc ? `<button class="btn-p sm" data-use="${a.id}">Pakai Akun Ini</button>` : ''}<button class="sm btn-d" data-out="${a.id}">Logout</button></div></div>`).join('');
+  box.innerHTML = S.accounts.map((a) => `<div class="item"><div class="row">${avatar(a.id, a.id, a.name)}<div style="flex:1"><div class="t">${esc(a.name)} ${a.id === S.acc ? '<span class="badge">Aktif</span>' : ''}${ME.role === 'owner' && a.owner && a.owner !== ME.user ? `<span class="badge ow">milik @${esc(a.owner)}</span>` : ''}</div><div class="small mut">${esc(a.phone)} ${a.username ? '• @' + esc(a.username) : ''}</div></div></div><div class="row" style="margin-top:10px">${a.id !== S.acc ? `<button class="btn-p sm" data-use="${a.id}">Pakai Akun Ini</button>` : ''}<button class="sm btn-d" data-out="${a.id}">Logout</button></div></div>`).join('') || '<div class="empty">Belum ada sesi. Klik tombol di bawah untuk login Telegram.</div>';
   box.onclick = async (e) => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.use) { S.acc = b.dataset.use; localStorage.setItem(ACC, S.acc); renderAccSel(); loadDialogs(); renderAccounts(); toast('Akun diganti'); }
@@ -492,4 +535,92 @@ function renderAccounts() {
       renderAccSel(); renderAccounts();
     }
   };
+}
+
+/* ---------- LIVE SESI (owner) ---------- */
+const LV = { acc: null, chat: null, since: 0, timer: null, sessions: [], dialogs: [], msgs: [] };
+function lvStop() { if (LV.timer) { clearInterval(LV.timer); LV.timer = null; } }
+function initLive() {
+  $('#lvRefresh').onclick = () => lvLoadSessions();
+  $('#lvUse').onclick = () => {
+    if (!LV.acc) return;
+    S.acc = LV.acc; localStorage.setItem(ACC, S.acc);
+    renderAccSel(); loadDialogs(); switchTab('send');
+    toast('Sesi aktif diganti — siap kirim promosi');
+  };
+}
+async function lvLoadSessions() {
+  const box = $('#lvSessions'); box.innerHTML = '<div class="empty">Memuat...</div>';
+  try {
+    const r = await api('/live/sessions');
+    LV.sessions = r.sessions;
+    box.innerHTML = LV.sessions.map((a) => `<div class="trow ${LV.acc === a.id ? 'on' : ''}" data-lvacc="${a.id}">${avatar(a.id, a.id, a.name)}<span class="tn"><b>${esc(a.name)}</b><span class="small mut">${esc(a.phone || a.username || a.id)}</span></span><span class="badge ${a.owner === ME.user ? 'ow' : ''}">${a.owner === ME.user ? 'punyaku' : '@' + esc(a.owner || '?')}</span><span class="dot ${a.online ? 'g' : 'r'}" title="${a.online ? 'Online' : 'Offline'}"></span></div>`).join('') || '<div class="empty">Belum ada sesi terdaftar.</div>';
+    box.onclick = (e) => { const r2 = e.target.closest('[data-lvacc]'); if (r2) lvOpen(r2.dataset.lvacc); };
+  } catch (e) { box.innerHTML = ''; toast(e.message, 'err'); }
+}
+async function lvOpen(acc) {
+  LV.acc = acc; LV.chat = null; LV.msgs = []; lvStop();
+  lvLoadSessions();
+  $('#lvUse').classList.remove('hide');
+  $('#lvChats').innerHTML = '<div class="empty">Memuat chat...</div>';
+  $('#lvMsgs').innerHTML = '<div class="empty">Pilih chat untuk mulai pantau pesan baru.</div>';
+  $('#lvMsgTitle').textContent = 'Pesan Baru';
+  $('#lvChatTitle').textContent = 'Chat Sesi';
+  try { LV.dialogs = (await api(`/dialogs?acc=${acc}`)).dialogs; } catch (e) { LV.dialogs = []; return toast(e.message, 'err'); }
+  $('#lvChats').innerHTML = LV.dialogs.map((d) => `<div class="trow" data-lvchat="${esc(d.id)}">${avatar(acc, d.id, d.name)}<span class="tn"><b>${esc(d.name)}</b><span class="small mut">${d.type}${d.members ? ' • ' + d.members.toLocaleString('id-ID') : ''}</span></span>${d.canSend === false ? '<span class="badge lk" title="' + esc(d.lock || '') + '">🔒</span>' : ''}</div>`).join('') || '<div class="empty">Tidak ada chat.</div>';
+  $('#lvChats').onclick = (e) => { const r2 = e.target.closest('[data-lvchat]'); if (r2) lvOpenChat(r2.dataset.lvchat); };
+}
+function lvOpenChat(id) {
+  const d = LV.dialogs.find((x) => x.id === id); if (!d) return;
+  LV.chat = id; LV.since = Math.floor(Date.now() / 1000); LV.msgs = [];
+  lvStop();
+  $$('#lvChats .trow').forEach((r) => r.classList.toggle('on', r.dataset.lvchat === id));
+  $('#lvMsgTitle').innerHTML = `${esc(d.name)} <span class="badge lk">LIVE • hanya pesan baru</span>`;
+  $('#lvMsgs').innerHTML = '<div class="empty">Terhubung. Menunggu pesan baru masuk...<br><span class="small">Chat lama tidak ditampilkan.</span></div>';
+  LV.timer = setInterval(lvPoll, 3000);
+}
+async function lvPoll() {
+  if (!LV.acc || !LV.chat) return;
+  let ms;
+  try { ms = (await api(`/messages?acc=${LV.acc}&chat=${encodeURIComponent(LV.chat)}&since=${LV.since}&limit=50`)).messages; } catch { return; }
+  if (!ms.length) return;
+  ms.sort((a, b) => a.date - b.date || a.id - b.id);
+  const box = $('#lvMsgs');
+  const first = !LV.msgs.length;
+  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  for (const m of ms) {
+    LV.msgs.push(m);
+    const sec = Math.floor(m.date / 1000);
+    if (sec > LV.since) LV.since = sec;
+    const el = document.createElement('div');
+    el.className = 'lvm ' + (m.out ? 'out' : 'in');
+    el.innerHTML = `<div class="lvhead"><b>${esc(m.sender || (m.out ? 'akun ini' : 'tanpa nama'))}</b><span>${fmtDate(m.date)}</span></div><div class="lvt">${esc(m.text || (m.media ? '📎 [media]' : ''))}</div>`;
+    box.appendChild(el);
+  }
+  if (first || stick) box.scrollTop = box.scrollHeight;
+}
+
+/* ---------- KELOLA USER (owner) ---------- */
+function initUsers() {
+  $('#nuAdd').onclick = async () => {
+    const u = $('#nuName').value.trim(), p = $('#nuPass').value;
+    if (!u || !p) return toast('Isi username & password', 'err');
+    try {
+      await api('/web/users', { method: 'POST', body: { u, p, role: $('#nuRole').value } });
+      $('#nuName').value = ''; $('#nuPass').value = '';
+      loadUsers(); toast('User dibuat');
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+async function loadUsers() {
+  const box = $('#userList'); box.innerHTML = '<div class="empty">Memuat...</div>';
+  try {
+    const list = (await api('/web/users')).users;
+    box.innerHTML = list.map((u) => `<div class="item"><div class="row"><span class="av u">${esc((u.u || '?').charAt(0).toUpperCase())}</span><div style="flex:1"><div class="t">${esc(u.u)} ${u.role === 'owner' ? '<span class="badge ow">OWNER</span>' : '<span class="badge">user</span>'}</div><div class="small mut">${u.sessions} sesi Telegram • dibuat ${fmtDate(u.created)}</div></div>${u.u === 'barz' ? '<span class="badge ow">akun utama</span>' : `<button class="sm btn-d" data-udu="${esc(u.u)}">Hapus</button>`}</div></div>`).join('');
+    box.onclick = async (e) => {
+      const b = e.target.closest('[data-udu]'); if (!b) return;
+      if (!confirm('Hapus user ' + b.dataset.udu + '?')) return;
+      try { await api('/web/users/' + b.dataset.udu, { method: 'DELETE' }); loadUsers(); toast('User dihapus'); } catch (err) { toast(err.message, 'err'); }
+    };
+  } catch (e) { box.innerHTML = ''; toast(e.message, 'err'); }
 }

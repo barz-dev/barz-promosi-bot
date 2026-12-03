@@ -3,22 +3,31 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Masuk • BARZ PROMOSI BOT</title>
+<title>Masuk • BARZ PROMOSI</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body data-page="login">
+<div class="bgfx"><i></i><i></i><i></i></div>
 <div class="wrap">
   <div class="card glass login">
-    <div class="logo">BARZ PROMOSI BOT</div>
-    <p class="sub">Masuk dengan akun Telegram. Cukup sekali, session tersimpan di server.</p>
+    <div class="logo">BARZ PROMOSI</div>
+    <p class="sub" id="lgSub">Login akun web — owner pakai semua sesi, user pakai sesi sendiri.</p>
     <div id="warn" class="item hide er small"></div>
 
-    <div id="saved" class="hide">
-      <div id="savedList"></div>
-      <button class="btn-p" style="width:100%;margin-top:6px" id="btnAdd">+ Tambah Akun Baru</button>
+    <!-- STEP 1: login akun web -->
+    <div id="webBox">
+      <div class="f"><label for="wUser">Username</label>
+        <input id="wUser" autocomplete="username" placeholder="username" autofocus></div>
+      <div class="f"><label for="wPass">Password</label>
+        <input id="wPass" type="password" autocomplete="current-password" placeholder="••••••••"></div>
+      <button class="btn-p" style="width:100%" id="btnWeb">MASUK</button>
+      <p class="small mut" style="margin-top:10px;text-align:center">Akun web dibuat oleh owner di panel <b>Kelola User</b>.</p>
     </div>
 
-    <div id="loginBox">
+    <!-- STEP 2: sambungkan sesi telegram -->
+    <div id="tgBox" class="hide">
+      <h3 style="justify-content:center;margin-bottom:4px">Sambungkan Sesi Telegram</h3>
+      <p class="mut small" style="text-align:center;margin-bottom:14px">Cukup sekali — session tersimpan di server.</p>
       <div class="tabs">
         <button id="tabPhone" class="on">Nomor HP</button>
         <button id="tabQr">QR Code</button>
