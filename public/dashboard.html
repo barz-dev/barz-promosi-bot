@@ -3,23 +3,42 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Dashboard • BARZ PROMOSI BOT</title>
+<title>Dashboard • BARZ PROMOSI</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body data-page="dashboard">
-<header class="top glass">
-  <div class="logo">BARZ PROMOSI BOT</div>
-  <select id="accSel" aria-label="Akun aktif"></select>
-  <nav class="nav">
-    <button data-tab="send" class="on">Kirim</button>
-    <button data-tab="history">Riwayat</button>
-    <button data-tab="tpl">Template</button>
-    <button data-tab="sched">Jadwal</button>
-    <button data-tab="acc">Akun</button>
-  </nav>
-</header>
+<div class="bgfx"><i></i><i></i><i></i></div>
+<div class="shell">
 
-<main>
+  <aside class="side glass">
+    <div class="logo side-logo">BARZ<span>PROMO</span></div>
+    <nav class="nav2">
+      <button data-tab="send" class="on">🚀 <span>Kirim Promosi</span></button>
+      <button data-tab="history">🕘 <span>Riwayat</span></button>
+      <button data-tab="tpl">💾 <span>Template</span></button>
+      <button data-tab="sched">📅 <span>Jadwal</span></button>
+      <button data-tab="acc">👥 <span>Sesi Akun</span></button>
+      <button data-tab="live" class="only-owner hide">📡 <span>Live Sesi User</span></button>
+      <button data-tab="users" class="only-owner hide">👑 <span>Kelola User</span></button>
+    </nav>
+    <div class="side-foot">
+      <div class="uchip">
+        <span class="av u" id="uAv">?</span>
+        <div class="grow"><b id="uName">—</b><div><span class="badge" id="uRole">user</span></div></div>
+      </div>
+      <button id="btnLogout" class="sm btn-d">Keluar</button>
+    </div>
+  </aside>
+
+  <div class="maincol">
+    <header class="top glass">
+      <div class="row" style="flex:1">
+        <select id="accSel" aria-label="Akun aktif"></select>
+        <span class="badge" id="apiStat">API</span>
+      </div>
+    </header>
+
+    <main>
 <!-- ============ KIRIM ============ -->
 <section id="tab-send" class="tab active">
 <div class="grid3">
@@ -39,7 +58,8 @@
         <button class="sm btn-d" data-sel="none">Kosongkan</button>
       </div>
       <div class="tlist" id="tList"></div>
-      <button class="sm" style="margin-top:8px" id="tReload">↻ Muat ulang daftar chat</button>
+      <p class="small mut" id="tNote" style="margin-top:8px"></p>
+      <button class="sm" style="margin-top:4px" id="tReload">↻ Muat ulang daftar chat</button>
     </div>
   </div>
 
@@ -140,7 +160,7 @@
       <div id="prog" class="hide">
         <div class="bar"><i id="barFill"></i></div>
         <div id="progTxt" class="small"></div>
-        <button class="sm btn-d" id="btnCancel" style="margin-top:6px">Hentikan</button>
+        <button class="sm btn-d hide" id="btnCancel">Hentikan</button>
         <div class="logs" id="logs"></div>
       </div>
     </div>
@@ -156,12 +176,48 @@
 <section id="tab-tpl" class="tab"><div id="tplList"></div></section>
 <!-- ============ JADWAL ============ -->
 <section id="tab-sched" class="tab"><div id="schedList"></div></section>
-<!-- ============ AKUN ============ -->
+<!-- ============ SESI AKUN ============ -->
 <section id="tab-acc" class="tab">
   <div id="accList"></div>
-  <a href="/index.html?add=1"><button class="btn-p">+ Tambah Akun Telegram</button></a>
+  <a href="/index.html?add=1"><button class="btn-p">+ Tambah Sesi Telegram</button></a>
+</section>
+
+<!-- ============ LIVE SESI (OWNER) ============ -->
+<section id="tab-live" class="tab">
+  <div class="lvgrid">
+    <div class="card">
+      <h3>Sesi Semua User <button class="sm" id="lvRefresh">↻</button></h3>
+      <div class="tlist lv" id="lvSessions"><div class="empty">Memuat...</div></div>
+      <button class="btn-p sm hide" id="lvUse" style="width:100%;margin-top:10px">🚀 Pakai Sesi Ini buat Kirim</button>
+    </div>
+    <div class="card">
+      <h3 id="lvChatTitle">Chat</h3>
+      <div class="tlist lv" id="lvChats"><div class="empty">Pilih sesi di kiri dulu</div></div>
+    </div>
+    <div class="card">
+      <h3 id="lvMsgTitle">Pesan Baru</h3>
+      <div class="lvmsg" id="lvMsgs"><div class="empty">Pilih chat dulu.<br><span class="small">Hanya pesan BARU yang muncul di sini — chat lama tidak ditampilkan.</span></div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ KELOLA USER (OWNER) ============ -->
+<section id="tab-users" class="tab">
+  <div class="card">
+    <h3>Buat Akun Baru</h3>
+    <div class="row">
+      <input id="nuName" placeholder="username" style="flex:1;min-width:140px">
+      <input id="nuPass" type="password" placeholder="password" style="flex:1;min-width:140px">
+      <select id="nuRole" style="width:auto"><option value="user">user</option><option value="owner">owner</option></select>
+      <button class="btn-p" id="nuAdd">Buat</button>
+    </div>
+    <p class="small mut" style="margin-top:8px">User biasa hanya bisa memakai sesi Telegram yang mereka login sendiri. Owner bisa memakai semua sesi + lihat live chat.</p>
+  </div>
+  <div id="userList"></div>
 </section>
 </main>
+  </div>
+</div>
 
 <div class="modal hide" id="linkModal"><div class="box card glass">
   <h3>Tambah Link</h3>
