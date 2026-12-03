@@ -18,11 +18,13 @@ const API_HASH = process.env.API_HASH || '';
 const ACCESS_KEY = process.env.ACCESS_KEY || '';
 const OWNER_USER = (process.env.OWNER_USER || 'barz').toLowerCase();
 const OWNER_PASS = process.env.OWNER_PASS || '12345678910';
+const TOKEN_TTL = 30 * 86400e3; // token web bertahan 30 hari (sliding) — deploy/restart TIDAK me-logout user
+const PEND_TTL = 15 * 60e3;     // sesi OTP/QR Telegram bertahan 15 menit (persist di disk)
 const DATA = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data'));
 const UP = path.join(DATA, 'uploads');
 fs.mkdirSync(UP, { recursive: true });
 
-/* ---------- penyimpanan JSON sederhana ---------- */
+/* ---------- penyimpanan JSON sederhana (persist di volume) ---------- */
 const rd = (f, d) => { try { return JSON.parse(fs.readFileSync(path.join(DATA, f), 'utf8')); } catch { return d; } };
 const wr = (f, v) => { try { fs.writeFileSync(path.join(DATA, f), JSON.stringify(v)); } catch (e) { console.error('Gagal simpan', f, e.message); } };
 let users = rd('users.json', {});
@@ -31,26 +33,58 @@ let templates = rd('templates.json', []);
 let history = rd('history.json', []);
 let schedules = rd('schedules.json', []);
 let lastSent = rd('lastsent.json', {});
+let ipReg = rd('ipreg.json', {}); // 1 akun per IP untuk register mandiri
 const uid = () => crypto.randomBytes(6).toString('hex');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const ipOf = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || (req.socket && req.socket.remoteAddress) || '';
 
-/* ---------- akun web (login panel) ---------- */
-// Owner = bisa pakai semua sesi Telegram dari semua user. User biasa = hanya sesi miliknya sendiri.
-const hpw = (p) => crypto.createHash('sha256').update('barz::' + p).digest('hex');
+/* ---------- password: scrypt + salt per user ---------- */
+function hashPass(p) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return salt + ':' + crypto.scryptSync(String(p), salt, 32).toString('hex');
+}
+function verifyPass(p, stored) {
+  try {
+    if (typeof stored !== 'string' || !stored) return false;
+    if (stored.includes(':')) {
+      const [s, hx] = stored.split(':');
+      return crypto.timingSafeEqual(crypto.scryptSync(String(p), s, 32), Buffer.from(hx, 'hex'));
+    }
+    const legacy = crypto.createHash('sha256').update('barz::' + p).digest('hex');
+    return crypto.timingSafeEqual(Buffer.from(legacy), Buffer.from(stored));
+  } catch { return false; }
+}
+const isLegacy = (s) => typeof s === 'string' && !!s && !s.includes(':');
+
+/* ---------- akun web (server-side only — kredensial tidak pernah menyentuh frontend) ---------- */
+// Owner = kontrol penuh 100%: pakai semua sesi Telegram semua user, lihat chat user lain, kelola akun.
+// User biasa = hanya sesi Telegram miliknya sendiri.
 if (!users[OWNER_USER]) {
-  users[OWNER_USER] = { pass: hpw(OWNER_PASS), role: 'owner', created: Date.now() };
+  users[OWNER_USER] = { pass: hashPass(OWNER_PASS), role: 'owner', created: Date.now() };
+  wr('users.json', users);
+} else if (isLegacy(users[OWNER_USER].pass)) {
+  users[OWNER_USER].pass = hashPass(OWNER_PASS);
   wr('users.json', users);
 }
 let _mig = false;
 for (const a of Object.values(accounts)) if (!a.owner) { a.owner = OWNER_USER; _mig = true; }
 if (_mig) wr('accounts.json', accounts);
 
-const tokens = new Map(); // token -> { user, role, at }
-const newToken = () => crypto.randomBytes(24).toString('hex');
-const loginFails = {};
+/* ---------- token web: persist di disk, sliding 30 hari ---------- */
+let tokens = rd('tokens.json', {});
+let lastTokSave = 0;
+const saveTokens = (force) => { if (!force && Date.now() - lastTokSave < 30000) return; lastTokSave = Date.now(); wr('tokens.json', tokens); };
+const newToken = () => crypto.randomBytes(32).toString('hex');
+const loginFails = {}; // user@ip -> { n, t }
+const regFails = {};   // ip -> { n, t }
+const failHit = (o, k) => { const x = o[k] || (o[k] = { n: 0, t: 0 }); if (Date.now() - x.t > 600000) x.n = 0; x.n++; x.t = Date.now(); return x.n; };
+const failCount = (o, k) => { const x = o[k]; return x && Date.now() - x.t <= 600000 ? x.n : 0; };
+const failClear = (o, k) => delete o[k];
+const RESERVED = ['owner', 'admin', 'root', 'api', 'system', 'support', 'help', 'ubot', 'bot'];
 
 const clients = {};
-const pending = {};
+const pending = {};                      // pid -> { client, phone, phoneCodeHash, t }
+let pendSaved = rd('pending.json', {});  // persist: OTP/QR tidak mati saat server restart/redeploy
 const jobs = new Map();
 const dlgCache = {};
 
@@ -73,6 +107,9 @@ const ERR = {
   MSG_ID_INVALID: 'ID pesan sumber tidak valid',
   YOU_BLOCKED_USER: 'Kamu memblokir user ini',
   USER_PRIVACY_RESTRICTED: 'Privasi user membatasi pesan',
+  AUTH_KEY_UNREGISTERED: 'Sesi Telegram sudah mati (dilogout dari perangkat). Hapus sesi ini lalu login ulang.',
+  AUTH_KEY_INVALID: 'Sesi Telegram rusak. Hapus sesi ini lalu login ulang.',
+  AUTH_KEY_DUPLICATED: 'Sesi dipakai di tempat lain dan ditutup Telegram. Login ulang sesi ini.',
 };
 function reason(e) {
   const m = (e && (e.errorMessage || e.message)) || String(e);
@@ -80,19 +117,20 @@ function reason(e) {
   if (/^FLOOD_WAIT/.test(m)) return 'Kena FLOOD_WAIT ' + (e.seconds || '?') + ' detik';
   return ERR[m] || m;
 }
+const markDead = (id) => { if (accounts[id] && !accounts[id].dead) { accounts[id].dead = true; wr('accounts.json', accounts); } };
 const h = (fn) => (req, res) => fn(req, res).catch((e) => { console.error('[API]', req.path, e.message); res.status(400).json({ error: reason(e) }); });
 const cfg = () => { if (!API_ID || !API_HASH) throw new Error('API_ID / API_HASH belum diisi di environment server'); };
-const pub = (id) => ({ id, name: accounts[id].name, phone: accounts[id].phone, username: accounts[id].username, owner: accounts[id].owner || OWNER_USER });
+const pub = (id) => ({ id, name: accounts[id].name, phone: accounts[id].phone, username: accounts[id].username, owner: accounts[id].owner || OWNER_USER, dead: !!accounts[id].dead });
 const peerOf = (s) => (/^-?\d+$/.test(String(s)) ? Number(s) : String(s).replace(/^@/, ''));
 const fixUrl = (u) => { u = String(u || '').trim(); return u && !/^(https?:|tg:|mailto:)/i.test(u) ? 'https://' + u : u; };
 
-/* hak akses: owner bisa semua sesi, user hanya sesi miliknya */
+/* hak akses: owner bisa SEMUA sesi, user hanya sesi miliknya */
 const isOwner = (req) => !!(req.web && (req.web.role === 'owner' || req.web.master));
 const canAcc = (req, id) => !!accounts[id] && (isOwner(req) || (accounts[id].owner || OWNER_USER) === req.web.user);
 
 function newClient(session) {
   const c = new TelegramClient(new StringSession(session || ''), API_ID, API_HASH, {
-    connectionRetries: 5, deviceModel: 'BARZ Promosi Bot', appVersion: '2.0',
+    connectionRetries: 5, deviceModel: 'UBOT BARZ', appVersion: '3.0',
   });
   try { c.setLogLevel('error'); } catch {}
   return c;
@@ -103,10 +141,33 @@ async function getClient(id) {
   if (!a) throw new Error('Akun tidak ditemukan');
   let c = clients[id];
   if (!c) { c = newClient(a.session); clients[id] = c; }
-  if (!c.connected) await c.connect();
+  if (!c.connected) {
+    try { await c.connect(); }
+    catch (e) { if (e && /AUTH_KEY/.test(e.errorMessage || '')) markDead(id); throw new Error('Gagal konek ke Telegram: ' + reason(e)); }
+  }
   if (!c._ready) c._ready = c.getDialogs({ limit: 300 }).catch(() => {});
   await c._ready;
   return c;
+}
+
+/* ---------- pending login Telegram (persist) ---------- */
+function pendStore(pid, p) {
+  try {
+    pendSaved[pid] = { t: Date.now(), phone: p.phone || '', phoneCodeHash: p.phoneCodeHash || '', session: p.client.session.save() };
+    wr('pending.json', pendSaved);
+  } catch {}
+}
+async function getPending(pid) {
+  let p = pending[pid];
+  if (p) return p;
+  const s = pendSaved[pid];
+  if (!s) throw new Error('Sesi login habis, ulangi dari awal');
+  cfg();
+  const c = newClient(s.session);
+  await c.connect();
+  p = pending[pid] = { client: c, phone: s.phone, phoneCodeHash: s.phoneCodeHash, t: Date.now() };
+  s.t = Date.now(); wr('pending.json', pendSaved);
+  return p;
 }
 async function finish(pid, ownerUser) {
   const p = pending[pid];
@@ -119,63 +180,131 @@ async function finish(pid, ownerUser) {
     phone: me.phone ? '+' + me.phone : '',
     username: me.username || '',
     owner: ownerUser || (accounts[id] && accounts[id].owner) || OWNER_USER,
+    dead: false,
   };
   clients[id] = p.client;
   p.client._ready = null;
   delete pending[pid];
+  if (pendSaved[pid]) { delete pendSaved[pid]; wr('pending.json', pendSaved); }
   wr('accounts.json', accounts);
   return pub(id);
 }
 setInterval(() => {
+  const now = Date.now();
   for (const [k, p] of Object.entries(pending)) {
-    if (Date.now() - p.t > 10 * 60 * 1000) { try { p.client.disconnect(); } catch {} delete pending[k]; }
+    if (now - p.t > PEND_TTL) {
+      try { p.client.disconnect(); } catch {}
+      delete pending[k];
+      if (pendSaved[k]) { delete pendSaved[k]; wr('pending.json', pendSaved); }
+    }
   }
-  for (const [k, j] of jobs) if (j.status !== 'berjalan' && Date.now() - j.at > 3600e3) jobs.delete(k);
-  for (const [k, s] of tokens) if (Date.now() - s.at > 7 * 86400e3) tokens.delete(k);
+  for (const k of Object.keys(pendSaved)) {
+    if (!pending[k] && now - (pendSaved[k].t || 0) > PEND_TTL) { delete pendSaved[k]; wr('pending.json', pendSaved); }
+  }
+  for (const [k, j] of jobs) if (j.status !== 'berjalan' && now - j.at > 3600e3) jobs.delete(k);
+  let tch = false;
+  for (const [k, s] of Object.entries(tokens)) if (now - (s.at || 0) > TOKEN_TTL) { delete tokens[k]; tch = true; }
+  if (tch) saveTokens(true);
 }, 60000);
 
 /* ---------- app ---------- */
 const app = express();
 app.use(express.json({ limit: '5mb' }));
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  next();
+});
 app.get('/health', (req, res) => res.send('ok'));
+
 app.use('/api', (req, res, next) => {
   req.web = null;
-  if (req.path === '/web/login') return next();
+  if (req.path === '/web/login' || req.path === '/web/register') return next();
   const bearer = (req.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
   const t = bearer || req.get('x-token') || req.query.t || '';
-  if (t && tokens.has(t)) { const s = tokens.get(t); s.at = Date.now(); req.web = s; return next(); }
+  if (t && tokens[t]) {
+    const s = tokens[t];
+    if (Date.now() - (s.at || 0) > TOKEN_TTL) { delete tokens[t]; saveTokens(true); return res.status(401).json({ error: 'Silakan login dulu' }); }
+    s.at = Date.now();
+    req.web = { user: s.user, role: s.role || 'user', master: !!s.master, tk: t };
+    saveTokens();
+    return next();
+  }
   const k = req.get('x-key') || req.query.k;
   if (ACCESS_KEY && k === ACCESS_KEY) { req.web = { user: OWNER_USER, role: 'owner', master: true }; return next(); }
   return res.status(401).json({ error: 'Silakan login dulu' });
 });
+const tokOf = (req) => (req.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
 
-/* ---------- login web ---------- */
+/* ---------- login / register web ---------- */
 app.post('/api/web/login', h(async (req, res) => {
   const u = String(req.body.u || '').trim().toLowerCase();
   const p = String(req.body.p || '');
-  if ((loginFails[u] || 0) >= 8) throw new Error('Terlalu banyak percobaan gagal. Coba lagi beberapa menit lagi.');
+  const ip = ipOf(req);
+  const key = u + '@' + ip;
+  if (failCount(loginFails, key) >= 8) throw new Error('Terlalu banyak percobaan gagal. Coba lagi 10 menit lagi.');
   const rec = users[u];
-  if (!rec || rec.pass !== hpw(p)) {
-    loginFails[u] = (loginFails[u] || 0) + 1;
+  if (!rec || !verifyPass(p, rec.pass)) {
+    failHit(loginFails, key);
     await sleep(400);
     throw new Error('Username atau password salah');
   }
-  delete loginFails[u];
+  if (isLegacy(rec.pass)) { rec.pass = hashPass(p); }
+  failClear(loginFails, key);
+  rec.lastLogin = Date.now(); rec.ip = ip;
+  wr('users.json', users);
   const tk = newToken();
-  tokens.set(tk, { user: u, role: rec.role || 'user', at: Date.now() });
+  tokens[tk] = { user: u, role: rec.role || 'user', at: Date.now(), ip };
+  saveTokens(true);
   res.json({ token: tk, user: u, role: rec.role || 'user' });
 }));
+
+/* Register mandiri — 1 akun per IP, password hanya disimpan sebagai hash scrypt */
+app.post('/api/web/register', h(async (req, res) => {
+  const u = String(req.body.u || '').trim().toLowerCase();
+  const p = String(req.body.p || '');
+  const ip = ipOf(req);
+  if (failCount(regFails, ip) >= 6) throw new Error('Terlalu banyak percobaan daftar dari jaringan ini. Coba lagi nanti.');
+  if (!/^[a-z0-9_.]{3,20}$/.test(u)) throw new Error('Username 3-20 karakter (huruf kecil, angka, titik, underscore)');
+  if (p.length < 6) throw new Error('Password minimal 6 karakter');
+  if (p.length > 72) throw new Error('Password maksimal 72 karakter');
+  if (RESERVED.includes(u) || u === OWNER_USER) throw new Error('Username ini tidak boleh dipakai');
+  if (users[u]) throw new Error('Username sudah terdaftar — silakan masuk');
+  if (ipReg[ip]) throw new Error('Dari IP/jaringan ini sudah ada akun terdaftar (aturan: 1 akun per IP)');
+  users[u] = { pass: hashPass(p), role: 'user', created: Date.now(), ip };
+  wr('users.json', users);
+  ipReg[ip] = { user: u, at: Date.now() };
+  wr('ipreg.json', ipReg);
+  failClear(regFails, ip);
+  const tk = newToken();
+  tokens[tk] = { user: u, role: 'user', at: Date.now(), ip };
+  saveTokens(true);
+  res.json({ token: tk, user: u, role: 'user' });
+}));
+
 app.get('/api/web/me', h(async (req, res) => res.json({ user: req.web.user, role: req.web.role, master: !!req.web.master })));
 app.post('/api/web/logout', h(async (req, res) => {
-  const bearer = (req.get('authorization') || '').replace(/^Bearer\s+/i, '').trim();
-  if (bearer) tokens.delete(bearer);
+  const t = tokOf(req);
+  if (t && tokens[t]) { delete tokens[t]; saveTokens(true); }
   res.json({ ok: true });
 }));
 
-/* ---------- kelola user web (khusus owner) ---------- */
+/* ---------- kelola user web (khusus owner — full control) ---------- */
 app.get('/api/web/users', h(async (req, res) => {
   if (!isOwner(req)) throw new Error('Khusus owner');
-  res.json({ users: Object.entries(users).map(([u, r]) => ({ u, role: r.role || 'user', created: r.created || 0, sessions: Object.values(accounts).filter((a) => (a.owner || OWNER_USER) === u).length })) });
+  res.json({ users: Object.entries(users).map(([u, r]) => ({ u, role: r.role || 'user', created: r.created || 0, ip: r.ip || '', lastLogin: r.lastLogin || 0, sessions: Object.values(accounts).filter((a) => (a.owner || OWNER_USER) === u).length })) });
+}));
+app.get('/api/web/stats', h(async (req, res) => {
+  if (!isOwner(req)) throw new Error('Khusus owner');
+  res.json({
+    users: Object.keys(users).length,
+    sessions: Object.keys(accounts).length,
+    online: Object.values(clients).filter((c) => c.connected).length,
+    jobs: history.length,
+    sent: history.reduce((n, x) => n + (x.ok || 0), 0),
+    schedules: schedules.length,
+  });
 }));
 app.post('/api/web/users', h(async (req, res) => {
   if (!isOwner(req)) throw new Error('Khusus owner');
@@ -184,8 +313,23 @@ app.post('/api/web/users', h(async (req, res) => {
   if (!/^[a-z0-9_.]{3,20}$/.test(u)) throw new Error('Username 3-20 karakter (huruf kecil, angka, titik, underscore)');
   if (p.length < 6) throw new Error('Password minimal 6 karakter');
   if (users[u]) throw new Error('Username sudah dipakai');
-  users[u] = { pass: hpw(p), role: req.body.role === 'owner' ? 'owner' : 'user', created: Date.now() };
+  users[u] = { pass: hashPass(p), role: req.body.role === 'owner' ? 'owner' : 'user', created: Date.now() };
   wr('users.json', users);
+  res.json({ ok: true });
+}));
+app.post('/api/web/users/:u/reset', h(async (req, res) => {
+  if (!isOwner(req)) throw new Error('Khusus owner');
+  const u = String(req.params.u).toLowerCase();
+  const p = String(req.body.p || '');
+  if (!users[u]) throw new Error('User tidak ditemukan');
+  if (p.length < 6) throw new Error('Password minimal 6 karakter');
+  users[u].pass = hashPass(p);
+  wr('users.json', users);
+  // akhiri semua sesi login user itu (kecuali sesi owner yang sedang reset sendiri)
+  const self = tokOf(req);
+  let tk = false;
+  for (const [k, s] of Object.entries(tokens)) if (s.user === u && k !== self) { delete tokens[k]; tk = true; }
+  if (tk) saveTokens(true);
   res.json({ ok: true });
 }));
 app.delete('/api/web/users/:u', h(async (req, res) => {
@@ -195,6 +339,9 @@ app.delete('/api/web/users/:u', h(async (req, res) => {
   if (!users[u]) throw new Error('User tidak ditemukan');
   delete users[u];
   wr('users.json', users);
+  let tk = false;
+  for (const [k, s] of Object.entries(tokens)) if (s.user === u) { delete tokens[k]; tk = true; }
+  if (tk) saveTokens(true);
   res.json({ ok: true });
 }));
 
@@ -233,12 +380,12 @@ app.post('/api/auth/send-code', h(async (req, res) => {
   const r = await client.sendCode({ apiId: API_ID, apiHash: API_HASH }, phone);
   const pid = uid();
   pending[pid] = { client, phone, phoneCodeHash: r.phoneCodeHash, t: Date.now() };
+  pendStore(pid, pending[pid]);
   res.json({ pid, viaApp: !!r.isCodeViaApp });
 }));
 
 app.post('/api/auth/verify', h(async (req, res) => {
-  const p = pending[req.body.pid];
-  if (!p) throw new Error('Sesi login habis, ulangi dari awal');
+  const p = await getPending(req.body.pid);
   try {
     const r = await p.client.invoke(new Api.auth.SignIn({
       phoneNumber: p.phone, phoneCodeHash: p.phoneCodeHash, phoneCode: String(req.body.code || '').replace(/\D/g, ''),
@@ -252,8 +399,7 @@ app.post('/api/auth/verify', h(async (req, res) => {
 }));
 
 app.post('/api/auth/password', h(async (req, res) => {
-  const p = pending[req.body.pid];
-  if (!p) throw new Error('Sesi login habis, ulangi dari awal');
+  const p = await getPending(req.body.pid);
   const pwd = await p.client.invoke(new Api.account.GetPassword());
   const srp = await computeCheck(pwd, String(req.body.password || ''));
   await p.client.invoke(new Api.auth.CheckPassword({ password: srp }));
@@ -261,12 +407,13 @@ app.post('/api/auth/password', h(async (req, res) => {
 }));
 
 async function qrTick(pid, ownerUser) {
-  const p = pending[pid];
+  const p = await getPending(pid);
   try {
     let r = await p.client.invoke(new Api.auth.ExportLoginToken({ apiId: API_ID, apiHash: API_HASH, exceptIds: [] }));
     if (r instanceof Api.auth.LoginTokenMigrateTo) {
       await p.client._switchDC(r.dcId);
       r = await p.client.invoke(new Api.auth.ImportLoginToken({ token: r.token }));
+      pendStore(pid, p); // DC berubah — simpan ulang session
     }
     if (r instanceof Api.auth.LoginTokenSuccess) return { status: 'ok', account: await finish(pid, ownerUser) };
     if (r instanceof Api.auth.LoginToken) {
@@ -286,10 +433,11 @@ app.post('/api/qr/start', h(async (req, res) => {
   await client.connect();
   const pid = uid();
   pending[pid] = { client, t: Date.now() };
+  pendStore(pid, pending[pid]);
   res.json({ pid, ...(await qrTick(pid, req.web.user)) });
 }));
 app.get('/api/qr/status', h(async (req, res) => {
-  if (!pending[req.query.pid]) throw new Error('Sesi QR habis, ulangi');
+  if (!pending[req.query.pid] && !pendSaved[req.query.pid]) throw new Error('Sesi QR habis, ulangi');
   res.json(await qrTick(req.query.pid, req.web.user));
 }));
 
@@ -324,23 +472,28 @@ app.get('/api/dialogs', h(async (req, res) => {
   const id = req.query.acc;
   if (!canAcc(req, id)) throw new Error('Tidak punya akses ke sesi ini');
   if (!req.query.refresh && dlgCache[id] && Date.now() - dlgCache[id].t < 60000) return res.json({ dialogs: dlgCache[id].data });
-  const c = await getClient(id);
-  const ds = await c.getDialogs({ limit: 500 });
-  const data = ds.map((d) => {
-    const e = d.entity || {};
-    const perm = sendPerm(e);
-    return {
-      id: String(d.id),
-      name: d.title || d.name || 'Tanpa nama',
-      type: d.isUser ? 'user' : d.isGroup ? 'group' : 'channel',
-      members: e.participantsCount || null,
-      username: e.username || null,
-      canSend: perm.ok,
-      lock: perm.ok ? null : perm.lock,
-    };
-  });
-  dlgCache[id] = { t: Date.now(), data };
-  res.json({ dialogs: data });
+  try {
+    const c = await getClient(id);
+    const ds = await c.getDialogs({ limit: 500 });
+    const data = ds.map((d) => {
+      const e = d.entity || {};
+      const perm = sendPerm(e);
+      return {
+        id: String(d.id),
+        name: d.title || d.name || 'Tanpa nama',
+        type: d.isUser ? 'user' : d.isGroup ? 'group' : 'channel',
+        members: e.participantsCount || null,
+        username: e.username || null,
+        canSend: perm.ok,
+        lock: perm.ok ? null : perm.lock,
+      };
+    });
+    dlgCache[id] = { t: Date.now(), data };
+    res.json({ dialogs: data });
+  } catch (e) {
+    if (e && /AUTH_KEY/.test(e.errorMessage || '')) markDead(id);
+    throw e;
+  }
 }));
 
 const photoCache = new Map();
@@ -552,6 +705,7 @@ async function runJob(job, p, hist) {
       if (i < p.targets.length - 1 && !job.cancel) await wait(job, delayOf(p));
     }
   } catch (e) {
+    if (e && /AUTH_KEY/.test(e.errorMessage || '')) markDead(p.account);
     job.logs.push({ name: 'Sistem', ok: false, msg: reason(e) });
     job.fail = job.total - job.ok; job.done = job.total;
   }
@@ -564,6 +718,7 @@ app.post('/api/send', h(async (req, res) => {
   const p = req.body;
   if (!accounts[p.account]) throw new Error('Pilih akun pengirim');
   if (!canAcc(req, p.account)) throw new Error('Tidak punya akses ke sesi pengirim ini');
+  if (accounts[p.account].dead) throw new Error('Sesi pengirim sudah mati — hapus lalu login ulang akun itu');
   p.owner = req.web.user;
   p.mode = p.mode || 'direct';
   if (!Array.isArray(p.targets) || !p.targets.length) throw new Error('Pilih minimal 1 target');
@@ -647,7 +802,7 @@ app.get('/api/templates', h(async (req, res) => res.json({ templates })));
 app.post('/api/templates', h(async (req, res) => {
   const name = String(req.body.name || '').trim().slice(0, 60);
   if (!name) throw new Error('Nama template wajib diisi');
-  const t = { id: uid(), name, data: req.body.data || {}, at: Date.now() };
+  const t = { id: uid(), name, data: req.body.data || {}, at: Date.now(), owner: req.web.user };
   templates.unshift(t);
   wr('templates.json', templates);
   res.json({ template: t });
@@ -670,7 +825,7 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.use((e, req, res, next) => res.status(400).json({ error: e.message || 'Terjadi kesalahan' }));
 
 app.listen(PORT, '0.0.0.0', () => {
-  console.log('BARZ PROMOSI BOT jalan di port ' + PORT);
-  console.log('Login web -> owner: ' + OWNER_USER + ' | user biasa dibuat lewat panel Kelola User');
+  console.log('UBOT BARZ (barz-promosi-bot) jalan di port ' + PORT + ' — ubot.barz.web.id');
+  console.log('Akun web: owner diambil dari env, user baru bisa DAFTAR sendiri di halaman login (1 akun per IP).');
   if (!API_ID || !API_HASH) console.warn('PERINGATAN: API_ID / API_HASH belum diisi!');
 });
